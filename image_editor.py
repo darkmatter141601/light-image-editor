@@ -365,12 +365,22 @@ class ImageDisplayWidget(QWidget):
                 painter.drawRect(rect)
 
             elif item["type"] == "red_line":
-                start = item["start"]
-                end = item["end"]
+                img_start = item["start"]
+                img_end = item["end"]
+                effective_scale = target_width / self.parent.current_image.width()
+                w_start = QPoint(
+                    int(x + img_start.x() * effective_scale),
+                    int(y + img_start.y() * effective_scale)
+                )
+                w_end = QPoint(
+                    int(x + img_end.x() * effective_scale),
+                    int(y + img_end.y() * effective_scale)
+                )
                 pen = QPen(QColor(255, 0, 0), item["width"])
                 pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
                 painter.setPen(pen)
-                painter.drawLine(start, end)
+                painter.drawLine(w_start, w_end)
 
     def mousePressEvent(self, event):
         """鼠标按下事件"""
