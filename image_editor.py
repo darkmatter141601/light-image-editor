@@ -211,14 +211,14 @@ class ImageEditorWindow(QMainWindow):
     def zoom_in(self):
         """放大"""
         if self.current_image is not None:
-            self.zoom_level = min(self.zoom_level * 1.2, 5.0)
+            self.zoom_level = min(self.zoom_level * 1.2, 10.0)
             self.update_zoom_display()
             self.refresh_image_display()
 
     def zoom_out(self):
         """缩小"""
         if self.current_image is not None:
-            self.zoom_level = max(self.zoom_level / 1.2, 0.1)
+            self.zoom_level = max(self.zoom_level / 1.2, 0.05)
             self.update_zoom_display()
             self.refresh_image_display()
 
@@ -324,7 +324,7 @@ class ImageDisplayWidget(QWidget):
             painter.drawText(self.rect(), Qt.AlignCenter, "请加载图片")
             return
 
-        # 计算缩放后的图像尺寸
+        # 计算基础缩放比例（使图片初始完整适应窗口）
         scale = min(
             self.width() / self.parent.current_image.width(),
             self.height() / self.parent.current_image.height(),
@@ -334,17 +334,7 @@ class ImageDisplayWidget(QWidget):
         target_width = int(self.parent.current_image.width() * scale * self.parent.zoom_level)
         target_height = int(self.parent.current_image.height() * scale * self.parent.zoom_level)
 
-        # 限制最大显示尺寸
-        if target_width > self.width() or target_height > self.height():
-            scale = min(
-                self.width() / target_width,
-                self.height() / target_height,
-                1.0
-            )
-            target_width = int(target_width * scale)
-            target_height = int(target_height * scale)
-
-        # 居中显示
+        # 居中显示（支持放大超出界面边界、缩小收回界面内）
         x = (self.width() - target_width) // 2
         y = (self.height() - target_height) // 2
 
@@ -381,6 +371,18 @@ class ImageDisplayWidget(QWidget):
                 pen.setJoinStyle(Qt.RoundJoin)
                 painter.setPen(pen)
                 painter.drawLine(w_start, w_end)
+
+    def wheelEvent(self, event):
+        """鼠标滚轮缩放"""
+        if self.parent.current_image is None:
+            return
+
+        angle_delta = event.angleDelta().y()
+        if angle_delta > 0:
+            self.parent.zoom_in()
+        elif angle_delta < 0:
+            self.parent.zoom_out()
+        event.accept()
 
     def mousePressEvent(self, event):
         """鼠标按下事件"""
