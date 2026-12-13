@@ -311,6 +311,7 @@ class ImageDisplayWidget(QWidget):
 
         self.setCursor(Qt.CrossCursor)
         self.setMinimumSize(400, 400)
+        self.setFocusPolicy(Qt.WheelFocus)  # 允许接收滚轮事件
 
     def refresh(self):
         """刷新显示"""
@@ -383,6 +384,11 @@ class ImageDisplayWidget(QWidget):
         elif angle_delta < 0:
             self.parent.zoom_out()
         event.accept()
+
+    def enterEvent(self, event):
+        """鼠标悬停进入时自动获取焦点，确保滚轮直接生效"""
+        self.setFocus()
+        super().enterEvent(event)
 
     def mousePressEvent(self, event):
         """鼠标按下事件"""
