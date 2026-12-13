@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
                              QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar)
 from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard
-from PyQt5.QtCore import Qt, QPoint, QRectF, QFile
+from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile
 
 
 class ImageEditorWindow(QMainWindow):
@@ -19,6 +19,7 @@ class ImageEditorWindow(QMainWindow):
         self.original_image = None
         self.current_image = None
         self.zoom_level = 1.0
+        self.pan_offset = QPointF(0, 0)
 
         # 工具状态
         self.current_tool = "select"  # select, blur, red_marker
@@ -61,6 +62,9 @@ class ImageEditorWindow(QMainWindow):
 
         # 设置快捷键
         self.set_clipboard()
+
+        # 初始化默认工具状态
+        self.set_tool("select")
 
     def create_toolbar(self):
         """创建左侧工具栏"""
@@ -153,6 +157,17 @@ class ImageEditorWindow(QMainWindow):
             else:
                 btn.setStyleSheet("")
 
+        # 更新光标
+        central_widget = self.centralWidget()
+        for i in range(central_widget.layout().count()):
+            widget = central_widget.layout().itemAt(i).widget()
+            if isinstance(widget, ImageDisplayWidget):
+                if tool == "select":
+                    widget.setCursor(Qt.OpenHandCursor)
+                else:
+                    widget.setCursor(Qt.CrossCursor)
+                break
+
     def set_clipboard(self):
         """设置 Ctrl+C 复制和 Ctrl+V 粘贴快捷键"""
         # Ctrl+C - 复制当前编辑的图片到剪贴板
@@ -185,6 +200,7 @@ class ImageEditorWindow(QMainWindow):
             self.original_image = pixmap
             self.current_image = pixmap.copy()
             self.zoom_level = 1.0
+            self.pan_offset = QPointF(0, 0)
             self.painted_items = []
             self.update_zoom_display()
             self.status_bar.showMessage("已从剪贴板粘贴图片")
@@ -228,6 +244,7 @@ class ImageEditorWindow(QMainWindow):
     def reset_zoom(self):
         """重置缩放"""
         self.zoom_level = 1.0
+        self.pan_offset = QPointF(0, 0)
         self.update_zoom_display()
         self.refresh_image_display()
 
@@ -258,6 +275,7 @@ class ImageEditorWindow(QMainWindow):
         self.original_image = QPixmap(file_path)
         self.current_image = self.original_image.copy()
         self.zoom_level = 1.0
+        self.pan_offset = QPointF(0, 0)
         self.painted_items = []
         self.update_zoom_display()
         self.status_bar.showMessage(f"已加载：{os.path.basename(file_path)}")
@@ -290,6 +308,7 @@ class ImageEditorWindow(QMainWindow):
                 self.original_image = None
                 self.current_image = None
                 self.zoom_level = 1.0
+                self.pan_offset = QPointF(0, 0)
                 self.update_zoom_display()
                 self.refresh_image_display()
                 self.status_bar.showMessage("已清除图片，请加载新图片")
@@ -312,9 +331,17 @@ class ImageDisplayWidget(QWidget):
         self.display_pixmap = None
         self.painted_items = []  # 存储绘制的矩形和线条
 
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.OpenHandCursor)
         self.setMinimumSize(400, 400)
         self.setFocusPolicy(Qt.WheelFocus)  # 允许接收滚轮事件
+
+        # 鼠标与工具状态
+        self.mouse_pressed = False
+        self.mark_start_pos = None
+        self.last_pos = None
+        self.is_panning = False
+        self.drag_start_pos = None
+        self.initial_offset = None
 
     def refresh(self):
         """刷新显示"""
@@ -335,12 +362,13 @@ class ImageDisplayWidget(QWidget):
             1.0
         )
 
-        target_width = int(self.parent.current_image.width() * scale * self.parent.zoom_level)
-        target_height = int(self.parent.current_image.height() * scale * self.parent.zoom_level)
+        effective_scale = scale * self.parent.zoom_level
+        target_width = int(self.parent.current_image.width() * effective_scale)
+        target_height = int(self.parent.current_image.height() * effective_scale)
 
-        # 居中显示（支持放大超出界面边界、缩小收回界面内）
-        x = (self.width() - target_width) // 2
-        y = (self.height() - target_height) // 2
+        # 居中显示 + 平移偏移量
+        x = (self.width() - target_width) // 2 + int(self.parent.pan_offset.x())
+        y = (self.height() - target_height) // 2 + int(self.parent.pan_offset.y())
 
         # 绘制原图
         painter.drawPixmap(x, y, target_width, target_height,
@@ -361,7 +389,6 @@ class ImageDisplayWidget(QWidget):
             elif item["type"] == "red_line":
                 img_start = item["start"]
                 img_end = item["end"]
-                effective_scale = target_width / self.parent.current_image.width()
                 w_start = QPoint(
                     int(x + img_start.x() * effective_scale),
                     int(y + img_start.y() * effective_scale)
@@ -377,15 +404,54 @@ class ImageDisplayWidget(QWidget):
                 painter.drawLine(w_start, w_end)
 
     def wheelEvent(self, event):
-        """鼠标滚轮缩放"""
+        """以鼠标光标为中心进行滚轮缩放"""
         if self.parent.current_image is None:
             return
 
+        cursor_pos = event.pos()
+        old_zoom = self.parent.zoom_level
+
         angle_delta = event.angleDelta().y()
         if angle_delta > 0:
-            self.parent.zoom_in()
+            new_zoom = min(old_zoom * 1.2, 10.0)
         elif angle_delta < 0:
-            self.parent.zoom_out()
+            new_zoom = max(old_zoom / 1.2, 0.05)
+        else:
+            return
+
+        if new_zoom == old_zoom:
+            return
+
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+        img_w = self.parent.current_image.width()
+        img_h = self.parent.current_image.height()
+
+        old_effective_scale = scale * old_zoom
+        new_effective_scale = scale * new_zoom
+
+        old_x = (self.width() - int(img_w * old_effective_scale)) / 2 + self.parent.pan_offset.x()
+        old_y = (self.height() - int(img_h * old_effective_scale)) / 2 + self.parent.pan_offset.y()
+
+        img_x = (cursor_pos.x() - old_x) / old_effective_scale
+        img_y = (cursor_pos.y() - old_y) / old_effective_scale
+
+        self.parent.zoom_level = new_zoom
+        self.parent.update_zoom_display()
+
+        new_base_w = int(img_w * new_effective_scale)
+        new_base_h = int(img_h * new_effective_scale)
+        new_center_x = (self.width() - new_base_w) / 2
+        new_center_y = (self.height() - new_base_h) / 2
+
+        new_pan_x = cursor_pos.x() - new_center_x - img_x * new_effective_scale
+        new_pan_y = cursor_pos.y() - new_center_y - img_y * new_effective_scale
+
+        self.parent.pan_offset = QPointF(new_pan_x, new_pan_y)
+        self.refresh()
         event.accept()
 
     def enterEvent(self, event):
@@ -396,6 +462,13 @@ class ImageDisplayWidget(QWidget):
     def mousePressEvent(self, event):
         """鼠标按下事件"""
         if self.parent.current_image is None:
+            return
+
+        if (event.button() == Qt.LeftButton and self.parent.current_tool == "select") or event.button() in (Qt.MiddleButton, Qt.RightButton):
+            self.is_panning = True
+            self.drag_start_pos = event.pos()
+            self.initial_offset = QPointF(self.parent.pan_offset)
+            self.setCursor(Qt.ClosedHandCursor)
             return
 
         if event.button() == Qt.LeftButton:
@@ -410,25 +483,30 @@ class ImageDisplayWidget(QWidget):
 
     def mouseMoveEvent(self, event):
         """鼠标移动事件"""
+        current_pos = event.pos()
+
+        if self.is_panning and self.drag_start_pos is not None:
+            delta = current_pos - self.drag_start_pos
+            self.parent.pan_offset = self.initial_offset + QPointF(delta)
+            self.refresh()
+            return
+
         if not self.mouse_pressed:
             return
 
-        current_pos = event.pos()
-
-        if self.parent.current_tool == "blur":
-            # 实时预览打码框
+        if self.parent.current_tool == "blur" and self.mark_start_pos is not None:
+            # 实时预览打码框（先清除旧预览框）
             start = min(self.mark_start_pos.x(), current_pos.x())
             top = min(self.mark_start_pos.y(), current_pos.y())
             width = abs(current_pos.x() - self.mark_start_pos.x())
             height = abs(current_pos.y() - self.mark_start_pos.y())
 
             temp_rect = QRectF(start, top, width, height)
-
-            # 临时重绘
+            self.painted_items = [item for item in self.painted_items if item["type"] != "blur"]
             self.painted_items.append({"type": "blur", "rect": temp_rect})
             self.update()
 
-        elif self.parent.current_tool == "red_marker":
+        elif self.parent.current_tool == "red_marker" and self.last_pos is not None:
             # 自由画：从上一坐标连接到当前坐标
             start_img = self.map_screen_to_image(self.last_pos)
             end_img = self.map_screen_to_image(current_pos)
@@ -446,17 +524,27 @@ class ImageDisplayWidget(QWidget):
 
     def mouseReleaseEvent(self, event):
         """鼠标释放事件"""
+        if self.is_panning:
+            self.is_panning = False
+            self.drag_start_pos = None
+            self.initial_offset = None
+            self.setCursor(Qt.OpenHandCursor if self.parent.current_tool == "select" else Qt.CrossCursor)
+            return
+
         if self.parent.current_tool == "blur" and self.mark_start_pos:
             # 确认打码框
             final_rect = self.get_final_blur_rect()
             if final_rect and final_rect.width() > 5 and final_rect.height() > 5:
                 self.apply_blur(final_rect)
+            else:
+                self.refresh()
         elif self.parent.current_tool == "red_marker":
             # 确认红线标记，绘制到原图上
             self.apply_red_lines()
 
         self.mouse_pressed = False
         self.mark_start_pos = None
+        self.last_pos = None
 
     def get_final_blur_rect(self):
         """获取最终的打码矩形"""
@@ -471,7 +559,7 @@ class ImageDisplayWidget(QWidget):
         return None
 
     def map_screen_to_image(self, screen_pos):
-        """将屏幕坐标映射到图像坐标（支持缩放和居中）"""
+        """将屏幕坐标映射到图像坐标（支持缩放、平移和居中）"""
         if self.parent.current_image is None:
             return None
 
@@ -484,8 +572,8 @@ class ImageDisplayWidget(QWidget):
         display_width = int(self.parent.current_image.width() * effective_scale)
         display_height = int(self.parent.current_image.height() * effective_scale)
 
-        x_offset = (self.width() - display_width) // 2
-        y_offset = (self.height() - display_height) // 2
+        x_offset = (self.width() - display_width) // 2 + self.parent.pan_offset.x()
+        y_offset = (self.height() - display_height) // 2 + self.parent.pan_offset.y()
 
         img_x = int((screen_pos.x() - x_offset) / effective_scale)
         img_y = int((screen_pos.y() - y_offset) / effective_scale)
@@ -532,8 +620,8 @@ class ImageDisplayWidget(QWidget):
         display_width = int(self.parent.current_image.width() * effective_scale)
         display_height = int(self.parent.current_image.height() * effective_scale)
 
-        x_offset = (self.width() - display_width) // 2
-        y_offset = (self.height() - display_height) // 2
+        x_offset = (self.width() - display_width) // 2 + self.parent.pan_offset.x()
+        y_offset = (self.height() - display_height) // 2 + self.parent.pan_offset.y()
 
         img_rect = QRectF(
             (rect.left() - x_offset) / effective_scale,
