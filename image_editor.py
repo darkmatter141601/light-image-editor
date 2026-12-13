@@ -33,7 +33,10 @@ class ImageEditorWindow(QMainWindow):
         self.init_ui()
 
     def init_ui(self):
-        self.setWindowTitle("简易图片编辑器")
+        self.setWindowTitle("轻影截图打码专家")
+        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_icon.ico")
+        if os.path.exists(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
         self.setGeometry(100, 100, 1200, 800)
 
         # 中心 widget
@@ -561,7 +564,7 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
 
     # 设置应用信息
-    app.setApplicationName("简易图片编辑器")
+    app.setApplicationName("轻影截图打码专家")
     app.setOrganizationName("Personal")
 
     window = ImageEditorWindow()
