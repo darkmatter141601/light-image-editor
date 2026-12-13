@@ -1,0 +1,552 @@
+"""
+简易图片编辑软件
+功能：打码（可调光标大小）、红色标记、图片缩放
+支持拖拽加载图片、Ctrl+V 粘贴图片、Ctrl+C 保存图片
+"""
+
+import sys
+import os
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
+                             QFileDialog, QMessageBox, QSlider, QLabel,
+                             QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar)
+from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard
+from PyQt5.QtCore import Qt, QPoint, QRectF, QFile
+
+
+class ImageEditorWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.original_image = None
+        self.current_image = None
+        self.zoom_level = 1.0
+
+        # 工具状态
+        self.current_tool = "select"  # select, blur, red_marker
+        self.brush_size = 20
+        self.mouse_pressed = False
+        self.mouse_pos = None
+        self.mark_start_pos = None
+
+        # 启用拖拽和剪贴板
+        self.setAcceptDrops(True)
+
+        self.init_ui()
+
+    def init_ui(self):
+        self.setWindowTitle("简易图片编辑器")
+        self.setGeometry(100, 100, 1200, 800)
+
+        # 中心 widget
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+
+        # 主布局
+        main_layout = QHBoxLayout(central_widget)
+
+        # 左侧工具栏
+        toolbar = self.create_toolbar()
+        main_layout.addWidget(toolbar, 1)
+
+        # 右侧图像显示区
+        image_widget = ImageDisplayWidget(self)
+        main_layout.addWidget(image_widget, 4)
+
+        # 状态栏
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("请加载图片 (或拖拽图片到窗口)")
+
+        # 设置快捷键
+        self.set_clipboard()
+
+    def create_toolbar(self):
+        """创建左侧工具栏"""
+        toolbar = QWidget()
+        layout = QVBoxLayout(toolbar)
+
+        # 工具选择
+        tool_label = QLabel("工具:")
+        layout.addWidget(tool_label)
+
+        self.tool_buttons = {}
+        for tool in ["select", "blur", "red_marker"]:
+            btn = QPushButton(tool.capitalize())
+            btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
+            self.tool_buttons[tool] = btn
+            layout.addWidget(btn)
+
+        layout.addSpacing(20)
+
+        # 画笔大小
+        size_label = QLabel("光标大小:")
+        layout.addWidget(size_label)
+
+        self.size_slider = QSlider(Qt.Horizontal)
+        self.size_slider.setMinimum(5)
+        self.size_slider.setMaximum(100)
+        self.size_slider.setValue(self.brush_size)
+        self.size_slider.valueChanged.connect(self.update_brush_size)
+        layout.addWidget(self.size_slider)
+
+        self.size_label = QLabel(f"{self.brush_size}px")
+        layout.addWidget(self.size_label)
+
+        layout.addSpacing(20)
+
+        # 缩放控制
+        zoom_label = QLabel("缩放:")
+        layout.addWidget(zoom_label)
+
+        self.zoom_in_btn = QPushButton("+")
+        self.zoom_in_btn.setFixedSize(40, 30)
+        self.zoom_in_btn.clicked.connect(self.zoom_in)
+        layout.addWidget(self.zoom_in_btn)
+
+        self.zoom_out_btn = QPushButton("-")
+        self.zoom_out_btn.setFixedSize(40, 30)
+        self.zoom_out_btn.clicked.connect(self.zoom_out)
+        layout.addWidget(self.zoom_out_btn)
+
+        self.reset_zoom_btn = QPushButton("重置")
+        self.reset_zoom_btn.setFixedSize(60, 30)
+        self.reset_zoom_btn.clicked.connect(self.reset_zoom)
+        layout.addWidget(self.reset_zoom_btn)
+
+        self.zoom_label = QLabel("100%")
+        layout.addWidget(self.zoom_label)
+
+        layout.addSpacing(20)
+
+        # 文件操作
+        open_action = QAction("打开图片", self)
+        open_action.triggered.connect(self.open_image)
+
+        save_action = QAction("保存", self)
+        save_action.triggered.connect(self.save_image)
+
+        quit_action = QAction("退出", self)
+        quit_action.triggered.connect(self.close)
+
+        menubar = self.menuBar()
+        file_menu = menubar.addMenu("文件")
+        file_menu.addAction(open_action)
+        file_menu.addAction(save_action)
+        file_menu.addSeparator()
+        file_menu.addAction(quit_action)
+
+        layout.addStretch()
+
+        return toolbar
+
+    def set_tool(self, tool):
+        """设置当前工具"""
+        self.current_tool = tool
+        self.status_bar.showMessage(f"当前工具：{tool}")
+
+        # 更新按钮状态
+        for name, btn in self.tool_buttons.items():
+            if name == tool:
+                btn.setStyleSheet("background-color: #4CAF50; color: white;")
+            else:
+                btn.setStyleSheet("")
+
+    def set_clipboard(self):
+        """设置 Ctrl+C 复制和 Ctrl+V 粘贴快捷键"""
+        # Ctrl+C - 复制当前编辑的图片到剪贴板
+        copy_action = QAction("复制", self)
+        copy_action.setShortcut(QKeySequence.Copy)
+        copy_action.triggered.connect(self.copy_to_clipboard)
+        self.addAction(copy_action)
+
+        # Ctrl+V - 从剪贴板粘贴图片
+        paste_action = QAction("粘贴", self)
+        paste_action.setShortcut(QKeySequence.Paste)
+        paste_action.triggered.connect(self.paste_from_clipboard)
+        self.addAction(paste_action)
+
+    def copy_to_clipboard(self):
+        """将编辑后的图片复制到剪贴板"""
+        if self.current_image is None:
+            QMessageBox.warning(self, "警告", "请先加载图片")
+            return
+
+        clipboard = QApplication.clipboard()
+        clipboard.setPixmap(self.current_image)
+        self.status_bar.showMessage("图片已复制到剪贴板")
+
+    def paste_from_clipboard(self):
+        """从剪贴板粘贴图片"""
+        clipboard = QApplication.clipboard()
+        pixmap = clipboard.pixmap()
+        if not pixmap.isNull():
+            self.original_image = pixmap
+            self.current_image = pixmap.copy()
+            self.zoom_level = 1.0
+            self.painted_items = []
+            self.update_zoom_display()
+            self.status_bar.showMessage("已从剪贴板粘贴图片")
+            self.refresh_image_display()
+        else:
+            QMessageBox.information(self, "提示", "剪贴板中没有图片")
+
+    def dragEnterEvent(self, event):
+        """拖拽进入事件"""
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent):
+        """拖拽放置事件"""
+        urls = event.mimeData().urls()
+        for url in urls:
+            file_path = url.toLocalFile()
+            if file_path.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp')):
+                self.load_image(file_path)
+                break
+
+    def update_brush_size(self, value):
+        """更新画笔大小"""
+        self.brush_size = value
+        self.size_label.setText(f"{value}px")
+
+    def zoom_in(self):
+        """放大"""
+        if self.current_image is not None:
+            self.zoom_level = min(self.zoom_level * 1.2, 5.0)
+            self.update_zoom_display()
+            self.refresh_image_display()
+
+    def zoom_out(self):
+        """缩小"""
+        if self.current_image is not None:
+            self.zoom_level = max(self.zoom_level / 1.2, 0.1)
+            self.update_zoom_display()
+            self.refresh_image_display()
+
+    def reset_zoom(self):
+        """重置缩放"""
+        self.zoom_level = 1.0
+        self.update_zoom_display()
+        self.refresh_image_display()
+
+    def update_zoom_display(self):
+        """更新缩放显示"""
+        self.zoom_label.setText(f"{int(self.zoom_level * 100)}%")
+
+    def refresh_image_display(self):
+        """刷新图像显示"""
+        central_widget = self.centralWidget()
+        for i in range(central_widget.layout().count()):
+            widget = central_widget.layout().itemAt(i).widget()
+            if isinstance(widget, ImageDisplayWidget):
+                widget.refresh()
+                break
+
+    def open_image(self):
+        """打开图片"""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "打开图片", "", "Image Files (*.png *.jpg *.jpeg *.bmp)"
+        )
+
+        if file_path:
+            self.load_image(file_path)
+
+    def load_image(self, file_path):
+        """加载图片"""
+        self.original_image = QPixmap(file_path)
+        self.current_image = self.original_image.copy()
+        self.zoom_level = 1.0
+        self.painted_items = []
+        self.update_zoom_display()
+        self.status_bar.showMessage(f"已加载：{os.path.basename(file_path)}")
+
+        self.refresh_image_display()
+
+    def save_image(self):
+        """保存图片"""
+        if self.current_image is None:
+            QMessageBox.warning(self, "警告", "请先加载图片")
+            return
+
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "保存图片", "", "Image Files (*.png *.jpg *.jpeg)"
+        )
+
+        if file_path:
+            if self.current_image.save(file_path):
+                QMessageBox.information(self, "成功", f"图片已保存到:\n{file_path}")
+                self.status_bar.showMessage(f"已保存：{file_path}")
+            else:
+                QMessageBox.warning(self, "错误", "保存失败")
+
+    def keyPressEvent(self, event):
+        """键盘事件处理"""
+        if event.key() == Qt.Key_Escape:
+            self.set_tool("select")
+        elif event.key() == Qt.Key_Delete or event.key() == Qt.Key_Backspace:
+            if self.current_image is not None:
+                self.original_image = None
+                self.current_image = None
+                self.zoom_level = 1.0
+                self.update_zoom_display()
+                self.refresh_image_display()
+                self.status_bar.showMessage("已清除图片，请加载新图片")
+        elif event.key() == Qt.Key_Plus or event.key() == Qt.Key_Equal:
+            self.zoom_in()
+        elif event.key() == Qt.Key_Minus:
+            self.zoom_out()
+        elif event.key() == Qt.Key_0:
+            self.reset_zoom()
+        super().keyPressEvent(event)
+
+
+class ImageDisplayWidget(QWidget):
+    """图像显示控件"""
+
+    def __init__(self, parent):
+        super().__init__()
+        self.parent = parent
+        self.image = None
+        self.display_pixmap = None
+        self.painted_items = []  # 存储绘制的矩形和线条
+
+        self.setCursor(Qt.CrossCursor)
+        self.setMinimumSize(400, 400)
+
+    def refresh(self):
+        """刷新显示"""
+        self.update()
+
+    def paintEvent(self, event):
+        """绘制图像和标注"""
+        painter = QPainter(self)
+
+        if self.parent.current_image is None:
+            painter.drawText(self.rect(), Qt.AlignCenter, "请加载图片")
+            return
+
+        # 计算缩放后的图像尺寸
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+
+        target_width = int(self.parent.current_image.width() * scale * self.parent.zoom_level)
+        target_height = int(self.parent.current_image.height() * scale * self.parent.zoom_level)
+
+        # 限制最大显示尺寸
+        if target_width > self.width() or target_height > self.height():
+            scale = min(
+                self.width() / target_width,
+                self.height() / target_height,
+                1.0
+            )
+            target_width = int(target_width * scale)
+            target_height = int(target_height * scale)
+
+        # 居中显示
+        x = (self.width() - target_width) // 2
+        y = (self.height() - target_height) // 2
+
+        # 绘制原图
+        painter.drawPixmap(x, y, target_width, target_height,
+                          self.parent.current_image)
+
+        # 绘制标注（打码框、红线）
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        for item in self.painted_items:
+            if item["type"] == "blur":
+                rect = item["rect"]
+                brush = QBrush(QColor(0, 0, 0, 180))
+                pen = QPen(QColor(0, 0, 0), 2)
+                painter.setBrush(brush)
+                painter.setPen(pen)
+                painter.drawRect(rect)
+
+            elif item["type"] == "red_line":
+                start = item["start"]
+                end = item["end"]
+                pen = QPen(QColor(255, 0, 0), item["width"])
+                pen.setCapStyle(Qt.RoundCap)
+                painter.setPen(pen)
+                painter.drawLine(start, end)
+
+    def mousePressEvent(self, event):
+        """鼠标按下事件"""
+        if self.parent.current_image is None:
+            return
+
+        if event.button() == Qt.LeftButton:
+            self.mouse_pressed = True
+            self.mouse_pos = event.pos()
+
+            if self.parent.current_tool == "blur":
+                self.mark_start_pos = event.pos()
+
+            elif self.parent.current_tool == "red_marker":
+                self.last_pos = event.pos()
+
+    def mouseMoveEvent(self, event):
+        """鼠标移动事件"""
+        if not self.mouse_pressed:
+            return
+
+        current_pos = event.pos()
+
+        if self.parent.current_tool == "blur":
+            # 实时预览打码框
+            start = min(self.mark_start_pos.x(), current_pos.x())
+            top = min(self.mark_start_pos.y(), current_pos.y())
+            width = abs(current_pos.x() - self.mark_start_pos.x())
+            height = abs(current_pos.y() - self.mark_start_pos.y())
+
+            temp_rect = QRectF(start, top, width, height)
+
+            # 临时重绘
+            self.painted_items.append({"type": "blur", "rect": temp_rect})
+            self.update()
+
+        elif self.parent.current_tool == "red_marker":
+            # 自由画：从上一坐标连接到当前坐标
+            start_img = self.map_screen_to_image(self.last_pos)
+            end_img = self.map_screen_to_image(current_pos)
+
+            if start_img and end_img:
+                self.painted_items.append({
+                    "type": "red_line",
+                    "start": start_img,
+                    "end": end_img,
+                    "width": self.parent.brush_size
+                })
+                self.update()
+
+            self.last_pos = current_pos
+
+    def mouseReleaseEvent(self, event):
+        """鼠标释放事件"""
+        if self.parent.current_tool == "blur" and self.mark_start_pos:
+            # 确认打码框
+            final_rect = self.get_final_blur_rect()
+            if final_rect and final_rect.width() > 5 and final_rect.height() > 5:
+                self.apply_blur(final_rect)
+        elif self.parent.current_tool == "red_marker":
+            # 确认红线标记，绘制到原图上
+            self.apply_red_lines()
+
+        self.mouse_pressed = False
+        self.mark_start_pos = None
+
+    def get_final_blur_rect(self):
+        """获取最终的打码矩形"""
+        if not self.painted_items:
+            return None
+
+        last_item = self.painted_items[-1]
+        if last_item["type"] == "blur":
+            # 移除临时预览项
+            self.painted_items.pop()
+            return last_item["rect"]
+        return None
+
+    def map_screen_to_image(self, screen_pos):
+        """将屏幕坐标映射到图像坐标（支持缩放和居中）"""
+        if self.parent.current_image is None:
+            return None
+
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+        effective_scale = scale * self.parent.zoom_level
+        display_width = int(self.parent.current_image.width() * effective_scale)
+        display_height = int(self.parent.current_image.height() * effective_scale)
+
+        x_offset = (self.width() - display_width) // 2
+        y_offset = (self.height() - display_height) // 2
+
+        img_x = int((screen_pos.x() - x_offset) / effective_scale)
+        img_y = int((screen_pos.y() - y_offset) / effective_scale)
+
+        # 限制在图像范围内
+        img_x = max(0, min(img_x, self.parent.current_image.width()))
+        img_y = max(0, min(img_y, self.parent.current_image.height()))
+
+        return QPoint(img_x, img_y)
+
+    def apply_red_lines(self):
+        """将绘制的红线应用到原图"""
+        if self.parent.current_image is None:
+            return
+
+        painter = QPainter(self.parent.current_image)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        lines_to_apply = [item for item in self.painted_items if item["type"] == "red_line"]
+        self.painted_items = [item for item in self.painted_items if item["type"] != "red_line"]
+
+        for item in lines_to_apply:
+            pen = QPen(QColor(255, 0, 0), item["width"])
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.drawLine(item["start"], item["end"])
+
+        painter.end()
+        self.refresh()
+        self.parent.status_bar.showMessage("已完成红笔标记")
+
+    def apply_blur(self, rect):
+        """应用打码效果"""
+        if self.parent.current_image is None:
+            return
+
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+        effective_scale = scale * self.parent.zoom_level
+        display_width = int(self.parent.current_image.width() * effective_scale)
+        display_height = int(self.parent.current_image.height() * effective_scale)
+
+        x_offset = (self.width() - display_width) // 2
+        y_offset = (self.height() - display_height) // 2
+
+        img_rect = QRectF(
+            (rect.left() - x_offset) / effective_scale,
+            (rect.top() - y_offset) / effective_scale,
+            rect.width() / effective_scale,
+            rect.height() / effective_scale
+        )
+
+        # 限制在图像范围内
+        img_rect = img_rect.intersected(
+            QRectF(0, 0, self.parent.current_image.width(),
+                  self.parent.current_image.height())
+        )
+
+        if img_rect.isEmpty():
+            return
+
+        # 创建黑色矩形覆盖
+        painter = QPainter(self.parent.current_image)
+        painter.fillRect(img_rect, QColor(0, 0, 0))
+        painter.end()
+
+        self.refresh()
+        self.parent.status_bar.showMessage("已应用打码")
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+
+    # 设置应用信息
+    app.setApplicationName("简易图片编辑器")
+    app.setOrganizationName("Personal")
+
+    window = ImageEditorWindow()
+    window.show()
+
+    sys.exit(app.exec_())
