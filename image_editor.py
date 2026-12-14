@@ -349,54 +349,37 @@ class ImageEditorWindow(QMainWindow):
             self.reset_zoom()
         super().keyPressEvent(event)
 
-    def crop_image(self, rect):
-        """裁剪图片到指定矩形区域"""
-        if self.current_image is None or rect.isEmpty():
+    def apply_crop(self, img_rect):
+        """按图像坐标裁剪当前图片"""
+        if self.current_image is None:
             return
 
-        # 保存当前状态到历史栈
-        self.save_history()
-
-        # 将屏幕坐标转换为图像坐标
-        scale = min(
-            self.width() / self.current_image.width(),
-            self.height() / self.current_image.height(),
-            1.0
-        )
-        effective_scale = scale * self.zoom_level
-        display_width = int(self.current_image.width() * effective_scale)
-        display_height = int(self.current_image.height() * effective_scale)
-
-        x_offset = (self.width() - display_width) // 2 + int(self.pan_offset.x())
-        y_offset = (self.height() - display_height) // 2 + int(self.pan_offset.y())
-
-        img_rect = QRectF(
-            (rect.left() - x_offset) / effective_scale,
-            (rect.top() - y_offset) / effective_scale,
-            rect.width() / effective_scale,
-            rect.height() / effective_scale
-        )
-
-        # 限制在图像范围内
         img_rect = img_rect.intersected(
             QRectF(0, 0, self.current_image.width(), self.current_image.height())
-        )
+        ).toRect()
 
-        if img_rect.isEmpty():
+        if img_rect.isEmpty() or img_rect.width() < 2 or img_rect.height() < 2:
+            self.status_bar.showMessage("裁剪区域太小，已取消")
             return
 
-        # 裁剪图片
-        cropped_pixmap = self.current_image.copy(img_rect.toRect())
+        self.save_history()
+
+        cropped_pixmap = self.current_image.copy(img_rect)
+        if cropped_pixmap.isNull():
+            self.status_bar.showMessage("裁剪失败，已取消")
+            return
+
         self.current_image = cropped_pixmap
+        self.original_image = cropped_pixmap.copy()
 
         # 重置缩放和平移
         self.zoom_level = 1.0
         self.pan_offset = QPointF(0, 0)
-        self.painted_items = []
 
         self.update_zoom_display()
         self.refresh_image_display()
-        self.status_bar.showMessage(f"已裁剪图片到新尺寸：{cropped_pixmap.width()}x{cropped_pixmap.height()}")
+        self.status_bar.showMessage(
+            f"已裁剪图片到新尺寸：{cropped_pixmap.width()}x{cropped_pixmap.height()}")
 
 
 class ImageDisplayWidget(QWidget):
@@ -654,10 +637,13 @@ class ImageDisplayWidget(QWidget):
             self.apply_red_lines()
 
         elif self.parent.current_tool == "crop":
-            # 确认裁剪框并执行裁剪
+            # 先取出并清除预览框，避免进入原图绘制
             crop_rect = self.get_final_crop_rect()
+            self.update()
             if crop_rect and crop_rect.width() > 5 and crop_rect.height() > 5:
-                self.parent.crop_image(crop_rect)
+                img_rect = self.map_screen_rect_to_image(crop_rect)
+                if img_rect is not None:
+                    self.parent.apply_crop(img_rect)
             else:
                 self.refresh()
 
@@ -690,6 +676,41 @@ class ImageDisplayWidget(QWidget):
                 self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
                 return rect
         return None
+
+    def map_screen_rect_to_image(self, screen_rect):
+        """将屏幕矩形映射到图像坐标矩形"""
+        if self.parent.current_image is None:
+            return None
+
+        p1 = self.map_screen_to_image_raw(screen_rect.topLeft())
+        p2 = self.map_screen_to_image_raw(screen_rect.bottomRight())
+        if p1 is None or p2 is None:
+            return None
+
+        return QRectF(p1, p2).normalized()
+
+    def map_screen_to_image_raw(self, screen_pos):
+        """将屏幕坐标映射到图像坐标（不做边界裁剪）"""
+        if self.parent.current_image is None:
+            return None
+
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+        effective_scale = scale * self.parent.zoom_level
+        if effective_scale <= 0:
+            return None
+
+        display_width = int(self.parent.current_image.width() * effective_scale)
+        display_height = int(self.parent.current_image.height() * effective_scale)
+
+        x_offset = (self.width() - display_width) // 2 + self.parent.pan_offset.x()
+        y_offset = (self.height() - display_height) // 2 + self.parent.pan_offset.y()
+
+        return QPointF((screen_pos.x() - x_offset) / effective_scale,
+                       (screen_pos.y() - y_offset) / effective_scale)
 
     def map_screen_to_image(self, screen_pos):
         """将屏幕坐标映射到图像坐标（支持缩放、平移和居中）"""
