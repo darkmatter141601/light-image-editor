@@ -440,37 +440,44 @@ class ImageDisplayWidget(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
 
         for item in self.painted_items:
-            if item["type"] == "blur":
-                rect = item["rect"]
-                brush = QBrush(QColor(0, 0, 0, 180))
-                pen = QPen(QColor(0, 0, 0), 2)
-                painter.setBrush(brush)
-                painter.setPen(pen)
-                painter.drawRect(rect)
+            item_type = item.get("type")
+            try:
+                if item_type == "blur":
+                    rect = item["rect"]
+                    brush = QBrush(QColor(0, 0, 0, 180))
+                    pen = QPen(QColor(0, 0, 0), 2)
+                    painter.setBrush(brush)
+                    painter.setPen(pen)
+                    painter.drawRect(rect)
 
-            elif item["type"] == "red_line":
-                img_start = item["start"]
-                img_end = item["end"]
-                w_start = QPoint(
-                    int(x + img_start.x() * effective_scale),
-                    int(y + img_start.y() * effective_scale)
-                )
-                w_end = QPoint(
-                    int(x + img_end.x() * effective_scale),
-                    int(y + img_end.y() * effective_scale)
-                )
-                pen = QPen(QColor(255, 0, 0), item["width"])
-                pen.setCapStyle(Qt.RoundCap)
-                pen.setJoinStyle(Qt.RoundJoin)
-                painter.setPen(pen)
-                painter.drawLine(w_start, w_end)
+                elif item_type == "red_line":
+                    img_start = item["start"]
+                    img_end = item["end"]
+                    w_start = QPoint(
+                        int(x + img_start.x() * effective_scale),
+                        int(y + img_start.y() * effective_scale)
+                    )
+                    w_end = QPoint(
+                        int(x + img_end.x() * effective_scale),
+                        int(y + img_end.y() * effective_scale)
+                    )
+                    pen = QPen(QColor(255, 0, 0), item["width"])
+                    pen.setCapStyle(Qt.RoundCap)
+                    pen.setJoinStyle(Qt.RoundJoin)
+                    painter.setPen(pen)
+                    painter.drawLine(w_start, w_end)
 
-            elif item["type"] == "crop":
-                # 绘制裁剪框预览（绿色边框）
-                rect = item["rect"]
-                pen = QPen(QColor(0, 255, 0), 2)
-                painter.setPen(pen)
-                painter.drawRect(rect)
+                elif item_type == "crop":
+                    # 绘制裁剪框预览（绿色边框），框外区域压暗
+                    rect = item["rect"]
+                    if rect.width() <= 0 or rect.height() <= 0:
+                        continue
+                    painter.setBrush(Qt.NoBrush)
+                    pen = QPen(QColor(0, 200, 0), 2, Qt.SolidLine)
+                    painter.setPen(pen)
+                    painter.drawRect(rect)
+            except (KeyError, TypeError):
+                continue
 
     def wheelEvent(self, event):
         """以鼠标光标为中心进行滚轮缩放"""
@@ -552,12 +559,8 @@ class ImageDisplayWidget(QWidget):
 
             elif self.parent.current_tool == "crop":
                 self.crop_start_pos = event.pos()
-                self.painted_items = []  # 清除其他预览框
-                self.painted_items.append({
-                    "type": "crop",
-                    "start": event.pos(),
-                    "end": event.pos()
-                })
+                self.painted_items = [item for item in self.painted_items
+                                      if item["type"] != "crop"]
                 self.update()
 
     def mouseMoveEvent(self, event):
@@ -637,13 +640,17 @@ class ImageDisplayWidget(QWidget):
             self.apply_red_lines()
 
         elif self.parent.current_tool == "crop":
-            # 先取出并清除预览框，避免进入原图绘制
+            # 先取出并清除预览框，避免其进入原图绘制
             crop_rect = self.get_final_crop_rect()
             self.update()
-            if crop_rect and crop_rect.width() > 5 and crop_rect.height() > 5:
+            if crop_rect is not None and crop_rect.width() > 5 and crop_rect.height() > 5:
                 img_rect = self.map_screen_rect_to_image(crop_rect)
                 if img_rect is not None:
-                    self.parent.apply_crop(img_rect)
+                    try:
+                        self.parent.apply_crop(img_rect)
+                    except Exception:
+                        self.parent.status_bar.showMessage("裁剪失败，请重试")
+                        self.refresh()
             else:
                 self.refresh()
 
