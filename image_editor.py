@@ -18,6 +18,8 @@ class ImageEditorWindow(QMainWindow):
         super().__init__()
         self.original_image = None
         self.current_image = None
+        self.history_stack = []
+        self.max_history = 30
         self.zoom_level = 1.0
         self.pan_offset = QPointF(0, 0)
 
@@ -169,7 +171,7 @@ class ImageEditorWindow(QMainWindow):
                 break
 
     def set_clipboard(self):
-        """设置 Ctrl+C 复制和 Ctrl+V 粘贴快捷键"""
+        """设置 Ctrl+C 复制、Ctrl+V 粘贴和 Ctrl+Z 撤销快捷键"""
         # Ctrl+C - 复制当前编辑的图片到剪贴板
         copy_action = QAction("复制", self)
         copy_action.setShortcut(QKeySequence.Copy)
@@ -181,6 +183,30 @@ class ImageEditorWindow(QMainWindow):
         paste_action.setShortcut(QKeySequence.Paste)
         paste_action.triggered.connect(self.paste_from_clipboard)
         self.addAction(paste_action)
+
+        # Ctrl+Z - 撤销上一步编辑操作
+        undo_action = QAction("撤销", self)
+        undo_action.setShortcut(QKeySequence.Undo)
+        undo_action.triggered.connect(self.undo)
+        self.addAction(undo_action)
+
+    def save_history(self):
+        """保存当前图像状态到撤销栈"""
+        if self.current_image is not None:
+            self.history_stack.append(self.current_image.copy())
+            if len(self.history_stack) > self.max_history:
+                self.history_stack.pop(0)
+
+    def undo(self):
+        """撤销上一步对图像的编辑操作"""
+        if self.current_image is None:
+            return
+        if not self.history_stack:
+            self.status_bar.showMessage("没有可撤销的操作")
+            return
+        self.current_image = self.history_stack.pop()
+        self.refresh_image_display()
+        self.status_bar.showMessage(f"已撤销上一步操作（剩余可撤销 {len(self.history_stack)} 步）")
 
     def copy_to_clipboard(self):
         """将编辑后的图片复制到剪贴板"""
@@ -199,6 +225,7 @@ class ImageEditorWindow(QMainWindow):
         if not pixmap.isNull():
             self.original_image = pixmap
             self.current_image = pixmap.copy()
+            self.history_stack = []
             self.zoom_level = 1.0
             self.pan_offset = QPointF(0, 0)
             self.painted_items = []
@@ -274,6 +301,7 @@ class ImageEditorWindow(QMainWindow):
         """加载图片"""
         self.original_image = QPixmap(file_path)
         self.current_image = self.original_image.copy()
+        self.history_stack = []
         self.zoom_level = 1.0
         self.pan_offset = QPointF(0, 0)
         self.painted_items = []
@@ -307,6 +335,7 @@ class ImageEditorWindow(QMainWindow):
             if self.current_image is not None:
                 self.original_image = None
                 self.current_image = None
+                self.history_stack = []
                 self.zoom_level = 1.0
                 self.pan_offset = QPointF(0, 0)
                 self.update_zoom_display()
@@ -589,11 +618,16 @@ class ImageDisplayWidget(QWidget):
         if self.parent.current_image is None:
             return
 
-        painter = QPainter(self.parent.current_image)
-        painter.setRenderHint(QPainter.Antialiasing)
-
         lines_to_apply = [item for item in self.painted_items if item["type"] == "red_line"]
         self.painted_items = [item for item in self.painted_items if item["type"] != "red_line"]
+
+        if not lines_to_apply:
+            return
+
+        self.parent.save_history()
+
+        painter = QPainter(self.parent.current_image)
+        painter.setRenderHint(QPainter.Antialiasing)
 
         for item in lines_to_apply:
             pen = QPen(QColor(255, 0, 0), item["width"])
@@ -638,6 +672,8 @@ class ImageDisplayWidget(QWidget):
 
         if img_rect.isEmpty():
             return
+
+        self.parent.save_history()
 
         # 创建黑色矩形覆盖
         painter = QPainter(self.parent.current_image)
