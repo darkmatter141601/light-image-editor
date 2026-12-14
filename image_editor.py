@@ -640,18 +640,33 @@ class ImageDisplayWidget(QWidget):
             self.apply_red_lines()
 
         elif self.parent.current_tool == "crop":
-            # 先取出并清除预览框，避免其进入原图绘制
-            crop_rect = self.get_final_crop_rect()
-            self.update()
+            # 框选完成后保留预览框，等待用户确认
+            crop_rect = self.get_crop_preview_rect()
             if crop_rect is not None and crop_rect.width() > 5 and crop_rect.height() > 5:
-                img_rect = self.map_screen_rect_to_image(crop_rect)
-                if img_rect is not None:
-                    try:
-                        self.parent.apply_crop(img_rect)
-                    except Exception:
-                        self.parent.status_bar.showMessage("裁剪失败，请重试")
-                        self.refresh()
+                self.update()
+                answer = QMessageBox.question(
+                    self, "确认裁剪",
+                    "是否保留框选范围内的部分？\n（点击“是”将舍弃框外部分，点击“否”取消裁剪）",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes
+                )
+                if answer == QMessageBox.Yes:
+                    img_rect = self.map_screen_rect_to_image(crop_rect)
+                    # 清除预览框
+                    self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
+                    if img_rect is not None:
+                        try:
+                            self.parent.apply_crop(img_rect)
+                        except Exception:
+                            self.parent.status_bar.showMessage("裁剪失败，请重试")
+                            self.refresh()
+                else:
+                    # 取消裁剪，撤销框选
+                    self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
+                    self.refresh()
+                    self.parent.status_bar.showMessage("已取消裁剪")
             else:
+                self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
                 self.refresh()
 
         self.mouse_pressed = False
@@ -671,17 +686,11 @@ class ImageDisplayWidget(QWidget):
             return last_item["rect"]
         return None
 
-    def get_final_crop_rect(self):
-        """获取最终的裁剪矩形"""
-        if not self.painted_items:
-            return None
-
+    def get_crop_preview_rect(self):
+        """获取当前裁剪预览框矩形（不清除预览项）"""
         for item in self.painted_items:
             if item["type"] == "crop":
-                rect = item["rect"]
-                # 移除临时预览项
-                self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
-                return rect
+                return item["rect"]
         return None
 
     def map_screen_rect_to_image(self, screen_rect):
