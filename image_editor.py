@@ -78,7 +78,7 @@ class ImageEditorWindow(QMainWindow):
         layout.addWidget(tool_label)
 
         self.tool_buttons = {}
-        for tool in ["select", "blur", "red_marker"]:
+        for tool in ["select", "blur", "red_marker", "crop"]:
             btn = QPushButton(tool.capitalize())
             btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
             self.tool_buttons[tool] = btn
@@ -349,6 +349,55 @@ class ImageEditorWindow(QMainWindow):
             self.reset_zoom()
         super().keyPressEvent(event)
 
+    def crop_image(self, rect):
+        """裁剪图片到指定矩形区域"""
+        if self.current_image is None or rect.isEmpty():
+            return
+
+        # 保存当前状态到历史栈
+        self.save_history()
+
+        # 将屏幕坐标转换为图像坐标
+        scale = min(
+            self.width() / self.current_image.width(),
+            self.height() / self.current_image.height(),
+            1.0
+        )
+        effective_scale = scale * self.zoom_level
+        display_width = int(self.current_image.width() * effective_scale)
+        display_height = int(self.current_image.height() * effective_scale)
+
+        x_offset = (self.width() - display_width) // 2 + int(self.pan_offset.x())
+        y_offset = (self.height() - display_height) // 2 + int(self.pan_offset.y())
+
+        img_rect = QRectF(
+            (rect.left() - x_offset) / effective_scale,
+            (rect.top() - y_offset) / effective_scale,
+            rect.width() / effective_scale,
+            rect.height() / effective_scale
+        )
+
+        # 限制在图像范围内
+        img_rect = img_rect.intersected(
+            QRectF(0, 0, self.current_image.width(), self.current_image.height())
+        )
+
+        if img_rect.isEmpty():
+            return
+
+        # 裁剪图片
+        cropped_pixmap = self.current_image.copy(img_rect.toRect())
+        self.current_image = cropped_pixmap
+
+        # 重置缩放和平移
+        self.zoom_level = 1.0
+        self.pan_offset = QPointF(0, 0)
+        self.painted_items = []
+
+        self.update_zoom_display()
+        self.refresh_image_display()
+        self.status_bar.showMessage(f"已裁剪图片到新尺寸：{cropped_pixmap.width()}x{cropped_pixmap.height()}")
+
 
 class ImageDisplayWidget(QWidget):
     """图像显示控件"""
@@ -371,6 +420,7 @@ class ImageDisplayWidget(QWidget):
         self.is_panning = False
         self.drag_start_pos = None
         self.initial_offset = None
+        self.crop_start_pos = None
 
     def refresh(self):
         """刷新显示"""
@@ -403,7 +453,7 @@ class ImageDisplayWidget(QWidget):
         painter.drawPixmap(x, y, target_width, target_height,
                           self.parent.current_image)
 
-        # 绘制标注（打码框、红线）
+        # 绘制标注（打码框、红线、裁剪框）
         painter.setRenderHint(QPainter.Antialiasing)
 
         for item in self.painted_items:
@@ -431,6 +481,13 @@ class ImageDisplayWidget(QWidget):
                 pen.setJoinStyle(Qt.RoundJoin)
                 painter.setPen(pen)
                 painter.drawLine(w_start, w_end)
+
+            elif item["type"] == "crop":
+                # 绘制裁剪框预览（绿色边框）
+                rect = item["rect"]
+                pen = QPen(QColor(0, 255, 0), 2)
+                painter.setPen(pen)
+                painter.drawRect(rect)
 
     def wheelEvent(self, event):
         """以鼠标光标为中心进行滚轮缩放"""
@@ -510,6 +567,16 @@ class ImageDisplayWidget(QWidget):
             elif self.parent.current_tool == "red_marker":
                 self.last_pos = event.pos()
 
+            elif self.parent.current_tool == "crop":
+                self.crop_start_pos = event.pos()
+                self.painted_items = []  # 清除其他预览框
+                self.painted_items.append({
+                    "type": "crop",
+                    "start": event.pos(),
+                    "end": event.pos()
+                })
+                self.update()
+
     def mouseMoveEvent(self, event):
         """鼠标移动事件"""
         current_pos = event.pos()
@@ -551,6 +618,20 @@ class ImageDisplayWidget(QWidget):
 
             self.last_pos = current_pos
 
+        elif self.parent.current_tool == "crop" and self.crop_start_pos is not None:
+            # 裁剪预览框
+            start = self.crop_start_pos
+            end = current_pos
+            x = min(start.x(), end.x())
+            y = min(start.y(), end.y())
+            width = abs(end.x() - start.x())
+            height = abs(end.y() - start.y())
+
+            temp_rect = QRectF(x, y, width, height)
+            self.painted_items = [item for item in self.painted_items if item["type"] != "crop"]
+            self.painted_items.append({"type": "crop", "rect": temp_rect})
+            self.update()
+
     def mouseReleaseEvent(self, event):
         """鼠标释放事件"""
         if self.is_panning:
@@ -567,13 +648,23 @@ class ImageDisplayWidget(QWidget):
                 self.apply_blur(final_rect)
             else:
                 self.refresh()
+
         elif self.parent.current_tool == "red_marker":
             # 确认红线标记，绘制到原图上
             self.apply_red_lines()
 
+        elif self.parent.current_tool == "crop":
+            # 确认裁剪框并执行裁剪
+            crop_rect = self.get_final_crop_rect()
+            if crop_rect and crop_rect.width() > 5 and crop_rect.height() > 5:
+                self.parent.crop_image(crop_rect)
+            else:
+                self.refresh()
+
         self.mouse_pressed = False
         self.mark_start_pos = None
         self.last_pos = None
+        self.crop_start_pos = None
 
     def get_final_blur_rect(self):
         """获取最终的打码矩形"""
@@ -585,6 +676,19 @@ class ImageDisplayWidget(QWidget):
             # 移除临时预览项
             self.painted_items.pop()
             return last_item["rect"]
+        return None
+
+    def get_final_crop_rect(self):
+        """获取最终的裁剪矩形"""
+        if not self.painted_items:
+            return None
+
+        for item in self.painted_items:
+            if item["type"] == "crop":
+                rect = item["rect"]
+                # 移除临时预览项
+                self.painted_items = [i for i in self.painted_items if i["type"] != "crop"]
+                return rect
         return None
 
     def map_screen_to_image(self, screen_pos):
