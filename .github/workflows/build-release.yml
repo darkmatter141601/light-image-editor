@@ -24,11 +24,13 @@ jobs:
       - name: Build exe
         run: pyinstaller build.spec
 
+      # 发布资产必须使用纯 ASCII 文件名：
+      # softprops/action-gh-release 会丢弃中文等非 ASCII 字符，导致名字变成 "-windows-x64.exe"。
       - name: Rename artifact
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item "dist/轻影截图打码专家.exe" "out/轻影截图打码专家-windows-x64.exe"
+          Copy-Item "dist/轻影截图打码专家.exe" "out/LightImageEditor-windows-x64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -57,9 +59,9 @@ jobs:
           mkdir -p out
           cd dist
           if [ -d "轻影截图打码专家.app" ]; then
-            zip -r -y "../out/轻影截图打码专家-macos.zip" "轻影截图打码专家.app"
+            zip -r -y "../out/LightImageEditor-macos.zip" "轻影截图打码专家.app"
           else
-            zip -r "../out/轻影截图打码专家-macos.zip" "轻影截图打码专家"
+            zip -r "../out/LightImageEditor-macos.zip" "轻影截图打码专家"
           fi
 
       - uses: actions/upload-artifact@v4

@@ -12,15 +12,20 @@
 
 前往 **[Releases](https://github.com/darkmatter141601/light-image-editor/releases)** 页面，在最新版本的 `Assets` 区域下载对应文件：
 
-| 系统 | 下载文件 | 使用方法 |
-| --- | --- | --- |
-| Windows 64 位 | `轻影截图打码专家-windows-x64.exe` | 双击即可运行 |
-| macOS | `轻影截图打码专家-macos.zip` | 解压后双击 `.app` |
+| 系统 | 下载文件 | 使用方法 | 验证状态 |
+| --- | --- | --- | --- |
+| Windows 64 位 | `LightImageEditor-windows-x64.exe` | 双击即可运行 | ✅ 已实测 |
+| macOS | `LightImageEditor-macos.zip` | 解压后双击 `.app` | ⚠️ 未实测 |
 
-> macOS 首次打开若提示"无法验证开发者"，请在「系统设置 → 隐私与安全性」中点击「仍要打开」，或在终端执行：
-> ```bash
-> xattr -cr /Applications/轻影截图打码专家.app
-> ```
+> **Windows 用户**：首次运行若被 SmartScreen 拦截，点击「更多信息」→「仍要运行」。
+>
+> **macOS 用户请注意**：macOS 版本由 GitHub Actions 的 Mac 机器自动构建，**未经真实 Mac 设备测试，也未做代码签名与公证**。首次打开可能被系统拦截，请任选一种方式放行：
+> - 右键点击 `.app` → 选择「打开」→ 在弹窗中再点「打开」
+> - 在终端执行以下命令后再双击打开：
+>   ```bash
+>   xattr -cr ~/Downloads/LightImageEditor.app
+>   ```
+> 如果仍然无法运行，建议改用「方式二：从源码运行」，macOS 下源码运行是最稳妥的路径。
 
 ### 方式二：从源码运行（适合开发者）
 
@@ -61,7 +66,9 @@ pip install pyqt5 pyinstaller
 pyinstaller build.spec
 ```
 
-产物位于 `dist/` 目录。也可推送 `v*` 格式的标签，由 GitHub Actions 自动构建 Windows 与 macOS 版本并发布。
+产物位于 `dist/` 目录。也可推送 `v*` 格式的标签（例如 `v1.0.1`），由 GitHub Actions 自动构建 Windows 与 macOS 版本并发布到 Releases。
+
+> 注意：Release 资产的文件名必须使用纯英文，否则 GitHub 上传时会丢弃中文字符。
 
 ---
 
