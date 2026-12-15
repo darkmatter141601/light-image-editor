@@ -6,3 +6,8 @@ __pycache__/
 memory/
 MEMORY.md
 git-push-guide.md
+
+# PyInstaller 打包产物
+build/
+dist/
+*.manifest

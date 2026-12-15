@@ -6,53 +6,62 @@
 
 ---
 
-## 安装与运行
+## 下载安装
 
-### 环境要求
+### 方式一：直接下载可执行程序（推荐，无需安装 Python）
 
-- **Windows** 10 或更高版本
-- **Python 3.8+**（[下载地址](https://www.python.org/downloads/)）
+前往 **[Releases](https://github.com/darkmatter141601/light-image-editor/releases)** 页面，在最新版本的 `Assets` 区域下载对应文件：
 
-> 安装 Python 时，请务必勾选 **"Add Python to PATH"**，否则脚本找不到 Python。
+| 系统 | 下载文件 | 使用方法 |
+| --- | --- | --- |
+| Windows 64 位 | `轻影截图打码专家-windows-x64.exe` | 双击即可运行 |
+| macOS | `轻影截图打码专家-macos.zip` | 解压后双击 `.app` |
 
-### 第一步：获取项目
+> macOS 首次打开若提示"无法验证开发者"，请在「系统设置 → 隐私与安全性」中点击「仍要打开」，或在终端执行：
+> ```bash
+> xattr -cr /Applications/轻影截图打码专家.app
+> ```
 
-**方式 A：直接下载（推荐给普通用户）**
+### 方式二：从源码运行（适合开发者）
 
-1. 打开本项目页面，点击绿色的 **`Code`** 按钮
-2. 选择 **`Download ZIP`**
-3. 解压到任意文件夹（例如 `D:\Tools\light-image-editor`）
+需要 **Windows / macOS** 与 **Python 3.8+**（[下载地址](https://www.python.org/downloads/)）。
 
-**方式 B：使用 Git**
+> 安装 Python 时，Windows 用户请务必勾选 **"Add Python to PATH"**。
+
+**第一步：获取项目**
 
 ```bash
 git clone https://github.com/darkmatter141601/light-image-editor.git
 cd light-image-editor
 ```
 
-### 第二步：安装依赖
+也可在项目页面点击绿色 **`Code`** 按钮 → **`Download ZIP`** 后解压。
 
-打开命令行（在项目文件夹空白处按住 `Shift` 右键 → "在此处打开 PowerShell 窗口"），执行：
+**第二步：安装依赖**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-如果下载缓慢，可使用国内镜像：
+下载缓慢时可使用国内镜像：
 
 ```bash
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
-### 第三步：启动
+**第三步：启动**
 
-**双击 `启动.bat`** 即可运行，不会弹出黑色命令行窗口。
+- Windows：双击 `启动.bat`（不弹出命令行窗口）
+- 任意系统：`python image_editor.py`
 
-也可以用命令行启动：
+### 方式三：自行打包可执行文件
 
 ```bash
-python image_editor.py
+pip install pyqt5 pyinstaller
+pyinstaller build.spec
 ```
+
+产物位于 `dist/` 目录。也可推送 `v*` 格式的标签，由 GitHub Actions 自动构建 Windows 与 macOS 版本并发布。
 
 ---
 
@@ -111,10 +120,13 @@ python image_editor.py
 
 ```
 light-image-editor/
-├── image_editor.py          # 主程序
-├── requirements.txt         # Python 依赖
-├── 启动.bat                 # Windows 启动脚本
-├── app_icon.ico             # 应用图标
+├── image_editor.py              # 主程序
+├── requirements.txt             # Python 依赖
+├── 启动.bat                     # Windows 启动脚本
+├── build.spec                   # PyInstaller 打包配置
+├── app_icon.ico                 # 应用图标
+├── .github/workflows/
+│   └── build-release.yml        # 自动构建 Windows / macOS 版本
 └── README.md
 ```
 
@@ -122,12 +134,16 @@ light-image-editor/
 
 **双击 `启动.bat` 一闪而过？**
 
-说明未检测到 Python。请确认已安装 Python 3.8+ 并在安装时勾选了 "Add Python to PATH"，可在命令行输入 `python --version` 验证。
+说明未检测到 Python。请确认已安装 Python 3.8+ 并在安装时勾选了 "Add Python to PATH"，可在命令行输入 `python --version` 验证。若不想装 Python，请改用 Releases 中的 exe 版本。
 
 **提示 `No module named 'PyQt5'`？**
 
 依赖未安装，请在项目目录执行 `pip install -r requirements.txt`。
 
+**Windows 上 exe 被 SmartScreen 拦截？**
+
+这是未签名程序的常见提示。点击「更多信息」→「仍要运行」即可。
+
 **窗口图标不显示？**
 
-请确保 `app_icon.ico` 与 `image_editor.py` 在同一目录下。
+源码运行时请确保 `app_icon.ico` 与 `image_editor.py` 在同一目录下。
