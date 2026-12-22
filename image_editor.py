@@ -85,7 +85,6 @@ class ImageEditorWindow(QMainWindow):
 
         # 新建白板按钮
         new_board_btn = QPushButton("新建白板")
-        new_board_btn.setStyleSheet("background-color: #2196F3; color: white; font-weight: bold;")
         new_board_btn.clicked.connect(self.create_whiteboard)
         layout.addWidget(new_board_btn)
 
@@ -93,7 +92,6 @@ class ImageEditorWindow(QMainWindow):
 
         # 屏幕截图按钮
         screenshot_btn = QPushButton("屏幕截图")
-        screenshot_btn.setStyleSheet("background-color: #FF9800; color: white; font-weight: bold;")
         screenshot_btn.clicked.connect(self.start_screenshot)
         layout.addWidget(screenshot_btn)
 
@@ -248,10 +246,10 @@ class ImageEditorWindow(QMainWindow):
         self.current_tool = tool
         self.status_bar.showMessage(f"当前工具：{tool}")
 
-        # 更新按钮状态
+        # 更新按钮状态（选中态加粗高亮，不使用彩色背景）
         for name, btn in self.tool_buttons.items():
             if name == tool:
-                btn.setStyleSheet("background-color: #4CAF50; color: white;")
+                btn.setStyleSheet("font-weight: bold; border: 2px solid #4CAF50;")
             else:
                 btn.setStyleSheet("")
 
