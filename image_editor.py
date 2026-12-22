@@ -212,7 +212,7 @@ class ImageEditorWindow(QMainWindow):
 
     def _perform_screenshot(self, hide_main):
         desktop = QApplication.desktop()
-        geo = desktop.virtualGeometry()
+        geo = desktop.geometry()  # 获取虚拟桌面几何范围（支持多显示器）
         screen = QApplication.primaryScreen()
         if screen:
             pixmap = screen.grabWindow(desktop.winId(), geo.x(), geo.y(), geo.width(), geo.height())
