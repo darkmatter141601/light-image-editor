@@ -8,7 +8,7 @@ import sys
 import os
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
-                             QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar)
+                             QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox)
 from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard
 from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile
 
@@ -24,8 +24,18 @@ class ImageEditorWindow(QMainWindow):
         self.pan_offset = QPointF(0, 0)
 
         # 工具状态
-        self.current_tool = "select"  # select, blur, red_marker
-        self.brush_size = 20
+        self.current_tool = "select"  # select, blur, pen, crop
+        self.brush_size = 5
+        self.brush_color = QColor(255, 0, 0)  # 默认红色
+        self.color_map = {
+            "红色": QColor(255, 0, 0),
+            "橙色": QColor(255, 140, 0),
+            "黄色": QColor(255, 215, 0),
+            "绿色": QColor(0, 180, 0),
+            "青色": QColor(0, 206, 209),
+            "蓝色": QColor(0, 102, 204),
+            "紫色": QColor(138, 43, 226)
+        }
         self.mouse_pressed = False
         self.mouse_pos = None
         self.mark_start_pos = None
@@ -73,26 +83,46 @@ class ImageEditorWindow(QMainWindow):
         toolbar = QWidget()
         layout = QVBoxLayout(toolbar)
 
+        # 新建白板按钮
+        new_board_btn = QPushButton("新建白板")
+        new_board_btn.setStyleSheet("background-color: #2196F3; color: white; font-weight: bold;")
+        new_board_btn.clicked.connect(self.create_whiteboard)
+        layout.addWidget(new_board_btn)
+
+        layout.addSpacing(15)
+
         # 工具选择
         tool_label = QLabel("工具:")
         layout.addWidget(tool_label)
 
         self.tool_buttons = {}
-        for tool in ["select", "blur", "red_marker", "crop"]:
-            btn = QPushButton(tool.capitalize())
+        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪")]:
+            btn = QPushButton(label)
             btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
             self.tool_buttons[tool] = btn
             layout.addWidget(btn)
 
-        layout.addSpacing(20)
+        layout.addSpacing(15)
+
+        # 画笔颜色选择
+        color_label = QLabel("画笔颜色:")
+        layout.addWidget(color_label)
+
+        self.color_combo = QComboBox()
+        self.color_combo.addItems(list(self.color_map.keys()))
+        self.color_combo.setCurrentText("红色")
+        self.color_combo.currentTextChanged.connect(self.update_brush_color)
+        layout.addWidget(self.color_combo)
+
+        layout.addSpacing(15)
 
         # 画笔大小
-        size_label = QLabel("光标大小:")
+        size_label = QLabel("画笔粗细:")
         layout.addWidget(size_label)
 
         self.size_slider = QSlider(Qt.Horizontal)
-        self.size_slider.setMinimum(5)
-        self.size_slider.setMaximum(100)
+        self.size_slider.setMinimum(1)
+        self.size_slider.setMaximum(50)
         self.size_slider.setValue(self.brush_size)
         self.size_slider.valueChanged.connect(self.update_brush_size)
         layout.addWidget(self.size_slider)
@@ -147,6 +177,26 @@ class ImageEditorWindow(QMainWindow):
 
         return toolbar
 
+    def create_whiteboard(self):
+        """创建一个空白白板（1200x800 白色画布）"""
+        self.save_history()
+        self.original_image = QPixmap(1200, 800)
+        self.original_image.fill(Qt.white)
+        self.current_image = self.original_image.copy()
+        self.history_stack = []
+        self.zoom_level = 1.0
+        self.pan_offset = QPointF(0, 0)
+        self.painted_items = []
+        self.update_zoom_display()
+        self.status_bar.showMessage("已创建新白板，可以用画笔在上面自由绘画")
+        self.refresh_image_display()
+
+    def update_brush_color(self, color_name):
+        """更新画笔颜色"""
+        if color_name in self.color_map:
+            self.brush_color = self.color_map[color_name]
+            self.status_bar.showMessage(f"画笔颜色：{color_name}")
+
     def set_tool(self, tool):
         """设置当前工具"""
         self.current_tool = tool
@@ -169,6 +219,11 @@ class ImageEditorWindow(QMainWindow):
                 else:
                     widget.setCursor(Qt.CrossCursor)
                 break
+
+        # 如果是画笔工具，显示提示
+        if tool == "pen":
+            color_name = self.color_combo.currentText()
+            self.status_bar.showMessage(f"画笔工具已激活，颜色：{color_name}，粗细：{self.brush_size}px")
 
     def set_clipboard(self):
         """设置 Ctrl+C 复制、Ctrl+V 粘贴和 Ctrl+Z 撤销快捷键"""
@@ -450,7 +505,7 @@ class ImageDisplayWidget(QWidget):
                     painter.setPen(pen)
                     painter.drawRect(rect)
 
-                elif item_type == "red_line":
+                elif item_type == "pen_line":
                     img_start = item["start"]
                     img_end = item["end"]
                     w_start = QPoint(
@@ -461,7 +516,8 @@ class ImageDisplayWidget(QWidget):
                         int(x + img_end.x() * effective_scale),
                         int(y + img_end.y() * effective_scale)
                     )
-                    pen = QPen(QColor(255, 0, 0), item["width"])
+                    color = item.get("color", QColor(255, 0, 0))
+                    pen = QPen(color, item["width"])
                     pen.setCapStyle(Qt.RoundCap)
                     pen.setJoinStyle(Qt.RoundJoin)
                     painter.setPen(pen)
@@ -554,7 +610,18 @@ class ImageDisplayWidget(QWidget):
             if self.parent.current_tool == "blur":
                 self.mark_start_pos = event.pos()
 
-            elif self.parent.current_tool == "red_marker":
+            elif self.parent.current_tool == "pen":
+                # 开始画笔绘制
+                start_img = self.map_screen_to_image(event.pos())
+                if start_img:
+                    self.painted_items.append({
+                        "type": "pen_line",
+                        "start": start_img,
+                        "end": start_img,
+                        "width": self.parent.brush_size,
+                        "color": self.parent.brush_color
+                    })
+                    self.update()
                 self.last_pos = event.pos()
 
             elif self.parent.current_tool == "crop":
@@ -588,17 +655,18 @@ class ImageDisplayWidget(QWidget):
             self.painted_items.append({"type": "blur", "rect": temp_rect})
             self.update()
 
-        elif self.parent.current_tool == "red_marker" and self.last_pos is not None:
+        elif self.parent.current_tool == "pen" and self.last_pos is not None:
             # 自由画：从上一坐标连接到当前坐标
             start_img = self.map_screen_to_image(self.last_pos)
             end_img = self.map_screen_to_image(current_pos)
 
             if start_img and end_img:
                 self.painted_items.append({
-                    "type": "red_line",
+                    "type": "pen_line",
                     "start": start_img,
                     "end": end_img,
-                    "width": self.parent.brush_size
+                    "width": self.parent.brush_size,
+                    "color": self.parent.brush_color
                 })
                 self.update()
 
@@ -635,9 +703,9 @@ class ImageDisplayWidget(QWidget):
             else:
                 self.refresh()
 
-        elif self.parent.current_tool == "red_marker":
-            # 确认红线标记，绘制到原图上
-            self.apply_red_lines()
+        elif self.parent.current_tool == "pen":
+            # 确认画笔绘制，将线条应用到原图上
+            self.apply_pen_lines()
 
         elif self.parent.current_tool == "crop":
             # 框选完成后保留预览框，等待用户确认
@@ -754,13 +822,13 @@ class ImageDisplayWidget(QWidget):
 
         return QPoint(img_x, img_y)
 
-    def apply_red_lines(self):
-        """将绘制的红线应用到原图"""
+    def apply_pen_lines(self):
+        """将绘制的画笔线条应用到原图"""
         if self.parent.current_image is None:
             return
 
-        lines_to_apply = [item for item in self.painted_items if item["type"] == "red_line"]
-        self.painted_items = [item for item in self.painted_items if item["type"] != "red_line"]
+        lines_to_apply = [item for item in self.painted_items if item["type"] == "pen_line"]
+        self.painted_items = [item for item in self.painted_items if item["type"] != "pen_line"]
 
         if not lines_to_apply:
             return
@@ -771,7 +839,8 @@ class ImageDisplayWidget(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
 
         for item in lines_to_apply:
-            pen = QPen(QColor(255, 0, 0), item["width"])
+            color = item.get("color", QColor(255, 0, 0))
+            pen = QPen(color, item["width"])
             pen.setCapStyle(Qt.RoundCap)
             pen.setJoinStyle(Qt.RoundJoin)
             painter.setPen(pen)
@@ -779,7 +848,8 @@ class ImageDisplayWidget(QWidget):
 
         painter.end()
         self.refresh()
-        self.parent.status_bar.showMessage("已完成红笔标记")
+        self.color_name = self.parent.color_combo.currentText() if hasattr(self.parent, 'color_combo') else "画笔"
+        self.parent.status_bar.showMessage(f"已完成{self.color_name}笔绘制")
 
     def apply_blur(self, rect):
         """应用打码效果"""
