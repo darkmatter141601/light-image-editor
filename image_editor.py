@@ -1029,19 +1029,10 @@ class ScreenshotOverlay(QWidget):
                     self.main_window.raise_()
                     self.main_window.activateWindow()
 
-                # 询问是否同意此次截屏
-                answer = QMessageBox.question(
-                    self.main_window, "确认截图",
-                    "是否同意保留此次截屏？\n（点击“是”将复制到剪贴板，点击“否”舍弃截图）",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.Yes
-                )
-                if answer == QMessageBox.Yes:
-                    clipboard = QApplication.clipboard()
-                    clipboard.setPixmap(cropped)
-                    self.main_window.status_bar.showMessage("截图已成功复制到剪贴板")
-                else:
-                    self.main_window.status_bar.showMessage("已舍弃此次截图")
+                # 直接复制到剪贴板
+                clipboard = QApplication.clipboard()
+                clipboard.setPixmap(cropped)
+                self.main_window.status_bar.showMessage("截图已成功复制到剪贴板")
             else:
                 self.close()
                 if self.hide_main and self.main_window:
