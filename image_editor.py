@@ -211,13 +211,25 @@ class ImageEditorWindow(QMainWindow):
             QTimer.singleShot(150, lambda: self._perform_screenshot(False))
 
     def _perform_screenshot(self, hide_main):
+        screens = QApplication.screens()
+        if not screens:
+            return
+
+        # 计算所有屏幕的合并几何范围（支持多显示器/扩展屏）
+        min_x = min(s.geometry().x() for s in screens)
+        min_y = min(s.geometry().y() for s in screens)
+        max_x = max(s.geometry().x() + s.geometry().width() for s in screens)
+        max_y = max(s.geometry().y() + s.geometry().height() for s in screens)
+        total_w = max_x - min_x
+        total_h = max_y - min_y
+
         desktop = QApplication.desktop()
-        geo = desktop.geometry()  # 获取虚拟桌面几何范围（支持多显示器）
-        screen = QApplication.primaryScreen()
-        if screen:
-            pixmap = screen.grabWindow(desktop.winId(), geo.x(), geo.y(), geo.width(), geo.height())
-            self.screenshot_overlay = ScreenshotOverlay(self, pixmap, hide_main)
-            self.screenshot_overlay.show()
+        primary_screen = QApplication.primaryScreen()
+
+        # 使用主屏抓取整个虚拟桌面区域
+        pixmap = primary_screen.grabWindow(desktop.winId(), min_x, min_y, total_w, total_h)
+        self.screenshot_overlay = ScreenshotOverlay(self, pixmap, hide_main, min_x, min_y)
+        self.screenshot_overlay.show()
 
     def load_pixmap_directly(self, pixmap):
         """直接加载 QPixmap 作为当前图片"""
@@ -941,11 +953,13 @@ class ImageDisplayWidget(QWidget):
 
 class ScreenshotOverlay(QWidget):
     """全屏截图遮罩与框选控件"""
-    def __init__(self, main_window, background_pixmap, hide_main):
+    def __init__(self, main_window, background_pixmap, hide_main, screen_offset_x=0, screen_offset_y=0):
         super().__init__()
         self.main_window = main_window
         self.background_pixmap = background_pixmap
         self.hide_main = hide_main
+        self.screen_offset_x = screen_offset_x
+        self.screen_offset_y = screen_offset_y
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.showFullScreen()
@@ -997,7 +1011,14 @@ class ScreenshotOverlay(QWidget):
             rect = QRectF(self.start_pos, end_pos).normalized()
 
             if rect.width() > 10 and rect.height() > 10:
-                cropped = self.background_pixmap.copy(rect.toRect())
+                # 将遮罩坐标转换为背景图像实际坐标（处理多屏偏移）
+                img_rect = QRect(
+                    int(rect.x()) - self.screen_offset_x,
+                    int(rect.y()) - self.screen_offset_y,
+                    int(rect.width()),
+                    int(rect.height())
+                )
+                cropped = self.background_pixmap.copy(img_rect)
                 self.close()
                 if self.hide_main and self.main_window:
                     self.main_window.show()
