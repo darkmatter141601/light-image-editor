@@ -207,12 +207,15 @@ class ImageEditorWindow(QMainWindow):
             # 延时 300ms 确保窗口完全隐藏
             QTimer.singleShot(300, lambda: self._perform_screenshot(True))
         else:
-            self._perform_screenshot(False)
+            # 延时 150ms 确保提示对话框完全关闭消失
+            QTimer.singleShot(150, lambda: self._perform_screenshot(False))
 
     def _perform_screenshot(self, hide_main):
+        desktop = QApplication.desktop()
+        geo = desktop.virtualGeometry()
         screen = QApplication.primaryScreen()
         if screen:
-            pixmap = screen.grabWindow(0)
+            pixmap = screen.grabWindow(desktop.winId(), geo.x(), geo.y(), geo.width(), geo.height())
             self.screenshot_overlay = ScreenshotOverlay(self, pixmap, hide_main)
             self.screenshot_overlay.show()
 
@@ -1000,13 +1003,27 @@ class ScreenshotOverlay(QWidget):
                     self.main_window.show()
                     self.main_window.raise_()
                     self.main_window.activateWindow()
-                self.main_window.load_pixmap_directly(cropped)
+
+                # 询问是否同意此次截屏
+                answer = QMessageBox.question(
+                    self.main_window, "确认截图",
+                    "是否同意保留此次截屏？\n（点击“是”将复制到剪贴板，点击“否”舍弃截图）",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes
+                )
+                if answer == QMessageBox.Yes:
+                    clipboard = QApplication.clipboard()
+                    clipboard.setPixmap(cropped)
+                    self.main_window.status_bar.showMessage("截图已成功复制到剪贴板")
+                else:
+                    self.main_window.status_bar.showMessage("已舍弃此次截图")
             else:
                 self.close()
                 if self.hide_main and self.main_window:
                     self.main_window.show()
                     self.main_window.raise_()
                     self.main_window.activateWindow()
+                self.main_window.status_bar.showMessage("已取消截图")
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
