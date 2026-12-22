@@ -83,28 +83,17 @@ class ImageEditorWindow(QMainWindow):
         toolbar = QWidget()
         layout = QVBoxLayout(toolbar)
 
-        # 新建白板按钮
-        new_board_btn = QPushButton("新建白板")
-        new_board_btn.clicked.connect(self.create_whiteboard)
-        layout.addWidget(new_board_btn)
-
-        layout.addSpacing(15)
-
-        # 屏幕截图按钮
-        screenshot_btn = QPushButton("屏幕截图")
-        screenshot_btn.clicked.connect(self.start_screenshot)
-        layout.addWidget(screenshot_btn)
-
-        layout.addSpacing(15)
-
         # 工具选择
         tool_label = QLabel("工具:")
         layout.addWidget(tool_label)
 
         self.tool_buttons = {}
-        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪")]:
+        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪"), ("whiteboard", "新建白板"), ("screenshot", "屏幕截图")]:
             btn = QPushButton(label)
-            btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
+            if tool in ["whiteboard", "screenshot"]:
+                btn.clicked.connect(lambda checked, t=tool: self.on_action_tool_clicked(t))
+            else:
+                btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
             self.tool_buttons[tool] = btn
             layout.addWidget(btn)
 
@@ -241,15 +230,23 @@ class ImageEditorWindow(QMainWindow):
             self.refresh_image_display()
             self.status_bar.showMessage(f"已截取屏幕图像 ({pixmap.width()}x{pixmap.height()})")
 
+    def on_action_tool_clicked(self, tool):
+        if tool == "whiteboard":
+            self.create_whiteboard()
+        elif tool == "screenshot":
+            self.start_screenshot()
+
     def set_tool(self, tool):
         """设置当前工具"""
         self.current_tool = tool
         self.status_bar.showMessage(f"当前工具：{tool}")
 
-        # 更新按钮状态（选中态加粗高亮，不使用彩色背景）
+        # 更新按钮状态
         for name, btn in self.tool_buttons.items():
-            if name == tool:
-                btn.setStyleSheet("font-weight: bold; border: 2px solid #4CAF50;")
+            if name in ["whiteboard", "screenshot"]:
+                btn.setStyleSheet("")
+            elif name == tool:
+                btn.setStyleSheet("background-color: #4CAF50; color: white;")
             else:
                 btn.setStyleSheet("")
 
