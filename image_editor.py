@@ -228,7 +228,15 @@ class ImageEditorWindow(QMainWindow):
 
         # 使用主屏抓取整个虚拟桌面区域
         pixmap = primary_screen.grabWindow(desktop.winId(), min_x, min_y, total_w, total_h)
-        self.screenshot_overlay = ScreenshotOverlay(self, pixmap, hide_main, min_x, min_y)
+
+        # 遮罩窗口定位到虚拟桌面的左上角，覆盖所有屏幕
+        self.screenshot_overlay = ScreenshotOverlay(
+            self, pixmap, hide_main,
+            virtual_origin_x=min_x, virtual_origin_y=min_y,
+            virtual_width=total_w, virtual_height=total_h
+        )
+        self.screenshot_overlay.move(min_x, min_y)
+        self.screenshot_overlay.resize(total_w, total_h)
         self.screenshot_overlay.show()
 
     def load_pixmap_directly(self, pixmap):
@@ -953,16 +961,18 @@ class ImageDisplayWidget(QWidget):
 
 class ScreenshotOverlay(QWidget):
     """全屏截图遮罩与框选控件"""
-    def __init__(self, main_window, background_pixmap, hide_main, screen_offset_x=0, screen_offset_y=0):
+    def __init__(self, main_window, background_pixmap, hide_main, virtual_origin_x=0, virtual_origin_y=0, virtual_width=0, virtual_height=0):
         super().__init__()
         self.main_window = main_window
         self.background_pixmap = background_pixmap
         self.hide_main = hide_main
-        self.screen_offset_x = screen_offset_x
-        self.screen_offset_y = screen_offset_y
+        self.virtual_origin_x = virtual_origin_x
+        self.virtual_origin_y = virtual_origin_y
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
-        self.showFullScreen()
+        # 不自动最大化，由外部 move+resize 精确定位到虚拟桌面范围
+        if virtual_width > 0 and virtual_height > 0:
+            self.resize(virtual_width, virtual_height)
 
         self.start_pos = None
         self.current_pos = None
@@ -1011,14 +1021,8 @@ class ScreenshotOverlay(QWidget):
             rect = QRectF(self.start_pos, end_pos).normalized()
 
             if rect.width() > 10 and rect.height() > 10:
-                # 将遮罩坐标转换为背景图像实际坐标（处理多屏偏移）
-                img_rect = QRect(
-                    int(rect.x()) - self.screen_offset_x,
-                    int(rect.y()) - self.screen_offset_y,
-                    int(rect.width()),
-                    int(rect.height())
-                )
-                cropped = self.background_pixmap.copy(img_rect)
+                # 遮罩已定位到虚拟桌面原点，event.pos() 即为图像坐标，直接裁剪
+                cropped = self.background_pixmap.copy(rect.toRect())
                 self.close()
                 if self.hide_main and self.main_window:
                     self.main_window.show()
