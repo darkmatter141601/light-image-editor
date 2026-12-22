@@ -9,8 +9,8 @@ import os
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
                              QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox)
-from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard
-from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile
+from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen
+from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile, QTimer
 
 
 class ImageEditorWindow(QMainWindow):
@@ -88,6 +88,14 @@ class ImageEditorWindow(QMainWindow):
         new_board_btn.setStyleSheet("background-color: #2196F3; color: white; font-weight: bold;")
         new_board_btn.clicked.connect(self.create_whiteboard)
         layout.addWidget(new_board_btn)
+
+        layout.addSpacing(15)
+
+        # 屏幕截图按钮
+        screenshot_btn = QPushButton("屏幕截图")
+        screenshot_btn.setStyleSheet("background-color: #FF9800; color: white; font-weight: bold;")
+        screenshot_btn.clicked.connect(self.start_screenshot)
+        layout.addWidget(screenshot_btn)
 
         layout.addSpacing(15)
 
@@ -196,6 +204,44 @@ class ImageEditorWindow(QMainWindow):
         if color_name in self.color_map:
             self.brush_color = self.color_map[color_name]
             self.status_bar.showMessage(f"画笔颜色：{color_name}")
+
+    def start_screenshot(self):
+        """开始屏幕截图"""
+        reply = QMessageBox.question(
+            self, "屏幕截图设置",
+            "截图时是否隐藏本软件界面？\n（点击“是”将隐藏窗口后截屏，点击“否”包含本窗口截屏）",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes
+        )
+        hide_main = (reply == QMessageBox.Yes)
+
+        if hide_main:
+            self.hide()
+            # 延时 300ms 确保窗口完全隐藏
+            QTimer.singleShot(300, lambda: self._perform_screenshot(True))
+        else:
+            self._perform_screenshot(False)
+
+    def _perform_screenshot(self, hide_main):
+        screen = QApplication.primaryScreen()
+        if screen:
+            pixmap = screen.grabWindow(0)
+            self.screenshot_overlay = ScreenshotOverlay(self, pixmap, hide_main)
+            self.screenshot_overlay.show()
+
+    def load_pixmap_directly(self, pixmap):
+        """直接加载 QPixmap 作为当前图片"""
+        if not pixmap.isNull():
+            self.save_history()
+            self.original_image = pixmap
+            self.current_image = pixmap.copy()
+            self.history_stack = []
+            self.zoom_level = 1.0
+            self.pan_offset = QPointF(0, 0)
+            self.painted_items = []
+            self.update_zoom_display()
+            self.refresh_image_display()
+            self.status_bar.showMessage(f"已截取屏幕图像 ({pixmap.width()}x{pixmap.height()})")
 
     def set_tool(self, tool):
         """设置当前工具"""
@@ -893,6 +939,88 @@ class ImageDisplayWidget(QWidget):
 
         self.refresh()
         self.parent.status_bar.showMessage("已应用打码")
+
+
+class ScreenshotOverlay(QWidget):
+    """全屏截图遮罩与框选控件"""
+    def __init__(self, main_window, background_pixmap, hide_main):
+        super().__init__()
+        self.main_window = main_window
+        self.background_pixmap = background_pixmap
+        self.hide_main = hide_main
+
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.showFullScreen()
+
+        self.start_pos = None
+        self.current_pos = None
+        self.selecting = False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        # 绘制背景截图
+        painter.drawPixmap(0, 0, self.background_pixmap)
+
+        # 绘制半透明暗色遮罩
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 100))
+
+        if self.start_pos and self.current_pos:
+            rect = QRectF(self.start_pos, self.current_pos).normalized()
+            # 清除选区内的暗色遮罩（保持原图清晰）
+            painter.drawPixmap(rect.toRect(), self.background_pixmap, rect.toRect())
+
+            # 绘制选区边框
+            pen = QPen(QColor(0, 120, 215), 2, Qt.SolidLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(rect)
+
+            # 显示尺寸提示
+            size_text = f"{int(rect.width())} × {int(rect.height())}"
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(int(rect.x() + 5), int(rect.y() - 5 if rect.y() > 20 else rect.y() + 20), size_text)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.start_pos = event.pos()
+            self.current_pos = event.pos()
+            self.selecting = True
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        if self.selecting:
+            self.current_pos = event.pos()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.selecting:
+            self.selecting = False
+            end_pos = event.pos()
+            rect = QRectF(self.start_pos, end_pos).normalized()
+
+            if rect.width() > 10 and rect.height() > 10:
+                cropped = self.background_pixmap.copy(rect.toRect())
+                self.close()
+                if self.hide_main and self.main_window:
+                    self.main_window.show()
+                    self.main_window.raise_()
+                    self.main_window.activateWindow()
+                self.main_window.load_pixmap_directly(cropped)
+            else:
+                self.close()
+                if self.hide_main and self.main_window:
+                    self.main_window.show()
+                    self.main_window.raise_()
+                    self.main_window.activateWindow()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            if self.hide_main and self.main_window:
+                self.main_window.show()
+                self.main_window.raise_()
+                self.main_window.activateWindow()
+        super().keyPressEvent(event)
 
 
 if __name__ == "__main__":
