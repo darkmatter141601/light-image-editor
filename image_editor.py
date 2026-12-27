@@ -10,7 +10,7 @@ import io
 import time
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
-                             QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox, QShortcut)
+                             QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox, QShortcut, QSpinBox)
 from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen, QImage
 from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QRect, QFile, QTimer, QThread, pyqtSignal, QMimeData
 from PIL import Image
@@ -127,6 +127,13 @@ class ImageEditorWindow(QMainWindow):
 
         self.size_label = QLabel(f"{self.brush_size}px")
         layout.addWidget(self.size_label)
+
+        # 画笔粗细手动输入框（与滑块双向同步）
+        self.size_spinbox = QSpinBox()
+        self.size_spinbox.setRange(1, 50)
+        self.size_spinbox.setValue(self.brush_size)
+        self.size_spinbox.valueChanged.connect(self.update_brush_size)
+        layout.addWidget(self.size_spinbox)
 
         layout.addSpacing(20)
 
@@ -376,9 +383,13 @@ class ImageEditorWindow(QMainWindow):
                 break
 
     def update_brush_size(self, value):
-        """更新画笔大小"""
+        """更新画笔粗细（滑块与输入框双向同步）"""
         self.brush_size = value
         self.size_label.setText(f"{value}px")
+        if self.size_slider.value() != value:
+            self.size_slider.setValue(value)
+        if self.size_spinbox.value() != value:
+            self.size_spinbox.setValue(value)
 
     def zoom_in(self):
         """放大"""
