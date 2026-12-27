@@ -91,7 +91,7 @@ class ImageEditorWindow(QMainWindow):
         layout.addWidget(tool_label)
 
         self.tool_buttons = {}
-        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪"), ("whiteboard", "新建白板"), ("screenshot", "屏幕截图"), ("record_gif", "录屏转GIF")]:
+        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("rect", "矩形标记"), ("crop", "裁剪"), ("whiteboard", "新建白板"), ("screenshot", "屏幕截图"), ("record_gif", "录屏转GIF")]:
             btn = QPushButton(label)
             if tool in ["whiteboard", "screenshot", "record_gif"]:
                 btn.clicked.connect(lambda checked, t=tool: self.on_action_tool_clicked(t))
@@ -289,10 +289,12 @@ class ImageEditorWindow(QMainWindow):
                     widget.setCursor(Qt.CrossCursor)
                 break
 
-        # 如果是画笔工具，显示提示
-        if tool == "pen":
+        # 如果是画笔或矩形标记工具，显示提示
+        if tool in ("pen", "rect"):
             color_name = self.color_combo.currentText()
-            self.status_bar.showMessage(f"画笔工具已激活，颜色：{color_name}，粗细：{self.brush_size}px")
+            size_desc = f"，粗细：{self.brush_size}px" if tool == "rect" else ""
+            name = "矩形标记" if tool == "rect" else "画笔"
+            self.status_bar.showMessage(f"{name}工具已激活，颜色：{color_name}{size_desc}")
 
     def set_clipboard(self):
         """设置 Ctrl+C 复制、Ctrl+V 粘贴和 Ctrl+Z 撤销快捷键"""
@@ -699,6 +701,7 @@ class ImageDisplayWidget(QWidget):
         self.drag_start_pos = None
         self.initial_offset = None
         self.crop_start_pos = None
+        self.rect_start_pos = None  # 矩形标记工具起点
 
     def refresh(self):
         """刷新显示"""
@@ -770,6 +773,15 @@ class ImageDisplayWidget(QWidget):
                         continue
                     painter.setBrush(Qt.NoBrush)
                     pen = QPen(QColor(0, 200, 0), 2, Qt.SolidLine)
+                    painter.setPen(pen)
+                    painter.drawRect(rect)
+
+                elif item_type == "rect_preview":
+                    # 矩形标记工具拖动中的预览框（无填充，只有直线边框）
+                    rect = item["rect"]
+                    color = item.get("color", QColor(255, 0, 0))
+                    painter.setBrush(Qt.NoBrush)
+                    pen = QPen(color, item.get("width", 3), Qt.DashLine)
                     painter.setPen(pen)
                     painter.drawRect(rect)
             except (KeyError, TypeError):
@@ -870,6 +882,13 @@ class ImageDisplayWidget(QWidget):
                                       if item["type"] != "crop"]
                 self.update()
 
+            elif self.parent.current_tool == "rect":
+                # 矩形标记：记录起点，实时预览虚线框
+                self.rect_start_pos = event.pos()
+                self.painted_items = [item for item in self.painted_items
+                                      if item["type"] != "rect_preview"]
+                self.update()
+
     def mouseMoveEvent(self, event):
         """鼠标移动事件"""
         current_pos = event.pos()
@@ -926,6 +945,23 @@ class ImageDisplayWidget(QWidget):
             self.painted_items.append({"type": "crop", "rect": temp_rect})
             self.update()
 
+        elif self.parent.current_tool == "rect" and self.rect_start_pos is not None:
+            # 矩形标记：实时更新预览框
+            x = min(self.rect_start_pos.x(), current_pos.x())
+            y = min(self.rect_start_pos.y(), current_pos.y())
+            width = abs(current_pos.x() - self.rect_start_pos.x())
+            height = abs(current_pos.y() - self.rect_start_pos.y())
+
+            temp_rect = QRectF(x, y, width, height)
+            self.painted_items = [item for item in self.painted_items if item["type"] != "rect_preview"]
+            self.painted_items.append({
+                "type": "rect_preview",
+                "rect": temp_rect,
+                "width": self.parent.brush_size,
+                "color": self.parent.brush_color
+            })
+            self.update()
+
     def mouseReleaseEvent(self, event):
         """鼠标释放事件"""
         if self.is_panning:
@@ -946,6 +982,19 @@ class ImageDisplayWidget(QWidget):
         elif self.parent.current_tool == "pen":
             # 确认画笔绘制，将线条应用到原图上
             self.apply_pen_lines()
+
+        elif self.parent.current_tool == "rect":
+            # 矩形标记：将框线应用到原图（只画边框，不填充）
+            preview = None
+            for item in self.painted_items:
+                if item["type"] == "rect_preview":
+                    preview = item
+            if preview is not None and preview["rect"].width() > 3 and preview["rect"].height() > 3:
+                self.apply_rect_frame(preview)
+            else:
+                # 拖得太小视为误触，直接清除预览
+                self.painted_items = [i for i in self.painted_items if i["type"] != "rect_preview"]
+                self.refresh()
 
         elif self.parent.current_tool == "crop":
             # 框选完成后保留预览框，等待用户确认
@@ -981,6 +1030,7 @@ class ImageDisplayWidget(QWidget):
         self.mark_start_pos = None
         self.last_pos = None
         self.crop_start_pos = None
+        self.rect_start_pos = None
 
     def get_final_blur_rect(self):
         """获取最终的打码矩形"""
@@ -1090,6 +1140,56 @@ class ImageDisplayWidget(QWidget):
         self.refresh()
         self.color_name = self.parent.color_combo.currentText() if hasattr(self.parent, 'color_combo') else "画笔"
         self.parent.status_bar.showMessage(f"已完成{self.color_name}笔绘制")
+
+    def apply_rect_frame(self, preview_item):
+        """将矩形标记框线应用到原图（只画边框，不填充内部）"""
+        if self.parent.current_image is None:
+            return
+
+        scale = min(
+            self.width() / self.parent.current_image.width(),
+            self.height() / self.parent.current_image.height(),
+            1.0
+        )
+        effective_scale = scale * self.parent.zoom_level
+
+        x_offset = (self.width() - int(self.parent.current_image.width() * effective_scale)) // 2 + self.parent.pan_offset.x()
+        y_offset = (self.height() - int(self.parent.current_image.height() * effective_scale)) // 2 + self.parent.pan_offset.y()
+
+        rect = preview_item["rect"]
+        img_rect = QRectF(
+            (rect.left() - x_offset) / effective_scale,
+            (rect.top() - y_offset) / effective_scale,
+            rect.width() / effective_scale,
+            rect.height() / effective_scale
+        )
+
+        # 限制在图像范围内
+        img_rect = img_rect.intersected(
+            QRectF(0, 0, self.parent.current_image.width(),
+                  self.parent.current_image.height())
+        )
+
+        if img_rect.isEmpty():
+            return
+
+        self.parent.save_history()
+
+        color = preview_item.get("color", QColor(255, 0, 0))
+        width = preview_item.get("width", 3)
+        pen = QPen(color, width, Qt.SolidLine)
+        pen.setJoinStyle(Qt.MiterJoin)
+
+        painter = QPainter(self.parent.current_image)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(pen)
+        painter.drawRect(img_rect.adjusted(width / 2, width / 2, -width / 2, -width / 2))
+        painter.end()
+
+        # 清除预览项
+        self.painted_items = [i for i in self.painted_items if i["type"] != "rect_preview"]
+        self.refresh()
+        self.parent.status_bar.showMessage("已添加矩形标记框")
 
     def apply_blur(self, rect):
         """应用打码效果"""
