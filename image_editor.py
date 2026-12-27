@@ -659,7 +659,7 @@ class ImageEditorWindow(QMainWindow):
 
     def _on_gif_ready(self, gif_bytes):
         """GIF 生成完成：保存文件并复制到剪贴板"""
-        default_dir = r"D:\AC盘迁移\新建文件夹 (2)\录屏"
+        default_dir = os.path.join(os.path.expanduser("~"), "Desktop", "轻影截图打码专家录屏")
         os.makedirs(default_dir, exist_ok=True)
         default_name = os.path.join(default_dir, "recording_%s.gif" % time.strftime("%Y%m%d_%H%M%S"))
         file_path, _ = QFileDialog.getSaveFileName(
@@ -670,15 +670,15 @@ class ImageEditorWindow(QMainWindow):
             size_mb = len(gif_bytes) / (1024 * 1024)
             self.status_bar.showMessage(f"GIF 已保存：{file_path} ({size_mb:.1f}MB)")
 
-            # 复制到剪贴板：同时写入 image/gif 二进制和文件路径，兼容不同粘贴目标
+            # 复制文件到剪贴板（以文件形式，Ctrl+V 可直接粘贴为文件）
             clipboard = QApplication.clipboard()
             data = QMimeData()
-            data.setData("image/gif", gif_bytes)
-            data.setText(file_path)
+            from PyQt5.QtCore import QUrl
+            data.setUrls([QUrl.fromLocalFile(file_path)])
             clipboard.setMimeData(data)
             QMessageBox.information(
                 self, "成功",
-                f"GIF 已保存到：\n{file_path}\n\n大小 {size_mb:.1f}MB，\n并已复制到剪贴板（可直接 Ctrl+V 发送）")
+                f"GIF 已保存到：\n{file_path}\n\n大小 {size_mb:.1f}MB，\n文件已复制到剪贴板（Ctrl+V 可粘贴到任意位置）")
         else:
             self.status_bar.showMessage("已取消保存，GIF 未写入文件")
 
