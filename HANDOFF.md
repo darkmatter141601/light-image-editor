@@ -2,62 +2,49 @@
 
 ## 目标与当前状态
 - **目标**：为"轻影截图打码专家"增加录屏转GIF功能，用于向AI大模型发送动态演示。
-- **当前状态**：功能已完成并提交到 main 分支（commit `669ce84`），离线编码测试通过，待用户实际运行验证。
+- **当前状态**：功能已完成并通过端到端自动化测试（框选→确认→录制→停止→编码→保存全流程跑通），已提交到 main 分支。
 
 ## 已完成
-1. **工具栏按钮**：新增"录屏转GIF"按钮（image_editor.py:91, 259-265）。
-2. **RecordingOverlay 类**（image_editor.py:1078）：
-   - 阶段一：全屏遮罩 + 鼠标拖拽框选录制区域（最小50x50px），Esc取消
-   - 阶段二：显示录制HUD（计时/剩余时间/Esc提示），QTimer每125ms抓一帧
-   - 松手后弹确认框询问是否隐藏主窗口，然后开始录制
-   - MAX_SECONDS=60，FPS=8，到时自动停止
-3. **GifEncodeThread 类**（image_editor.py:1037）：
-   - QThread后台编码，避免阻塞UI
-   - `pixmap_to_pil()` 静态方法：QPixmap->PIL.Image.RGBA（必须在主线程调用，QPixmap不可跨线程）
-   - `run()`：NEAREST缩放到≤960px宽 + quantize(128色) + PIL GIF编码
-   - 信号：`gif_ready(bytes)` / `failed(str)`，用 DirectConnection 连接
-4. **主窗口集成**（image_editor.py:967-1020）：
-   - `start_record_gif()`：创建并显示 RecordingOverlay
-   - `_stop_recording_and_generate()`：收集帧、关闭overlay、启动编码线程
-   - `_on_gif_ready()`：保存对话框 + 写文件 + 复制到剪贴板(image/gif MIME)
-5. **依赖**：Pillow 13.0.0（已装，无需额外安装）
+1. **工具栏按钮**："录屏转GIF"按钮（image_editor.py 约第91行）。
+2. **RecordingOverlay**（纯框选控件）：全屏遮罩 + 鼠标拖拽框选，最小50x50px，Esc取消。松手后关闭自身并通知主窗口。
+3. **RecordingIndicator**（轻量浮窗）：录制中显示在屏幕角落的小指示器（280x60），不遮挡录制区域，显示计时和"按Esc停止"提示。
+4. **主窗口录制逻辑**（ImageEditorWindow 内）：
+   - `start_record_gif()` → 创建 overlay
+   - `_confirm_and_start_recording()` → overlay 关闭后弹确认框
+   - `_begin_recording_session()` → 正式启动录制（隐藏主窗口、显示 indicator、启动 QTimer 抓帧）
+   - `_rec_capture_frame()` → 每125ms抓一帧（QPixmap→PIL 在主线程转换）
+   - `_rec_tick()` → 更新 indicator 计时，到时自动停止
+   - `_rec_stop_and_generate()` → 停止录制、启动 GifEncodeThread
+   - `_on_gif_ready()` → 保存文件 + 复制到剪贴板(image/gif MIME)
+5. **GifEncodeThread**：QThread 后台编码，NEAREST缩放≤960px + quantize(128色) + PIL GIF编码。
 
-## 关键参数与决策
-| 参数 | 值 | 理由 |
+## 关键参数
+| 参数 | 值 | 位置 |
 |------|-----|------|
-| FPS | 8 | LLM识别UI操作足够，比10FPS省20%体积 |
-| 最大宽度 | 960px | 文字/UI元素对模型可读，控制体积 |
-| 颜色数 | 128 | 画质/体积平衡点 |
-| 缩放算法 | NEAREST | 比LANCZOS快约3倍，UI截图场景差异可忽略 |
-| 时长上限 | 60s | 代码只是一个常量，延长不增加复杂度 |
-| 信号连接 | DirectConnection | 测试发现AutoConnection在QThread+processEvents模式下偶发丢失 |
+| FPS | 8 | `RecordingOverlay.FPS` |
+| 时长上限 | 60s | `RecordingOverlay.MAX_SECONDS` |
+| 最大宽度 | 960px | `_rec_stop_and_generate()` 中 `max_width=960` |
+| 颜色数 | 128 | `GifEncodeThread.run()` 中 `quantize(colors=128)` |
 
-## 性能实测（本机 Ryzen 5 4600U / 核显）
-- 60s@1920x1080全分辨率：抓帧转换7s + 编码8s ≈ 15s总耗时
-- 6s@1920x1080：<1s
-- 60s成品体积：约1MB（纯色测试画面；真实UI内容会更大，预计10~25MB）
+## 踩过的坑（重要）
+1. **方法缩进错误**：录制方法曾被错误地放进 `ImageDisplayWidget` 类（缩进层级问题），导致 `hasattr(win, 'start_record_gif')` 为 False。
+2. **QTool 窗口不能挂模态对话框**：`QMessageBox.question(tool_window, ...)` 会崩溃。必须在主窗口上弹。
+3. **QPixmap 不能跨线程**：必须在主线程完成 QPixmap→PIL 转换。
+4. **PIL save() 写 BytesIO 必须传 `format='GIF'`**。
+5. **QMimeData 在 PyQt5.QtCore**（不是 QtGui）。
+6. **thread.finished→deleteLater 会导致崩溃**：线程对象在 gif_ready 信号处理完毕前被销毁，事件循环访问已删除对象。解决：不连接 finished→deleteLater，用 `self._rec_encode_thread = thread` 持有引用。
+7. **DirectConnection 下从子线程弹模态对话框会崩溃**：改用 AutoConnection（跨线程自动变 Queued），回调在主线程执行。
 
-## 已知坑
-1. **QPixmap不能跨线程**：必须在主线程完成QPixmap->PIL转换后再传给子线程。
-2. **PIL save() 必须显式指定 format='GIF'**：BytesIO无扩展名，否则报KeyError。
-3. **QMimeData 在 PyQt5.QtCore**，不在 QtGui（PyQt5与PyQt6位置不同）。
-4. **DirectConnection**：QThread信号用默认AutoConnection在本机测试中偶发收不到，改用DirectConnection稳定。
-
-## 运行与测试命令
+## 运行命令
 ```powershell
-# 启动软件
 python image_editor.py
-
-# 离线编码测试（不启动GUI交互）
-python test_gif_encode.py    # 6s/48帧
-python test_gif_60s.py       # 60s/480帧极限
 ```
 
 ## 待办
-- [ ] 用户实际运行 `python image_editor.py`，点击"录屏转GIF"按钮走完整流程验证
-- [ ] 确认真实UI内容的GIF体积是否在可接受范围（预计10~25MB/60s）
-- [ ] 如有需要，可调整 FPS/MAX_SECONDS/max_width/colors 四个常量微调画质和体积
+- [ ] 用户实际手动操作验证（点击按钮→框选→录制→停止→查看GIF）
+- [ ] 确认真实 UI 内容的 GIF 体积是否可接受（预计 10~25MB/60s）
+- [ ] 如需调整画质/体积：改 FPS / MAX_SECONDS / max_width / colors 四个值
 
 ## 下一步建议
-- 若GIF体积偏大，优先降 max_width（960→800）或 colors（128→96），对LLM识别影响最小
-- 若希望支持"直接录全屏不用框选"，可在 mouseReleaseEvent 里加一个"右键=全屏"分支
+- 若体积偏大：优先降 max_width（960→800）或 colors（128→96）
+- 若需支持"直接录全屏"：在 RecordingOverlay.mouseReleaseEvent 加右键分支
