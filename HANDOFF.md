@@ -2,12 +2,23 @@
 
 ## 目标与当前状态
 - **项目**：轻影截图打码专家（PyQt5 单文件应用）
-- **当前功能**：录屏转GIF 已完成并推送 GitHub（main 分支，最新提交 `c662145`）
+- **当前功能**：录屏转GIF、矩形标记、画笔粗细数字输入框已全部完成并已推送 GitHub（最新提交 `819bb90`）
 - **画质参数（已调优到用户满意）**：1440px 宽 / BILINEAR 缩放 / 8 FPS / 128色量化 / 上限60s
 
 ## 核心文件
-- 主程序：[image_editor.py](image_editor.py)（单文件，约1300行）
+- 主程序：[image_editor.py](image_editor.py)（单文件，约1370行）
 - 远程仓库：https://github.com/darkmatter141601/light-image-editor.git
+
+## 编辑工具一览（ImageDisplayWidget）
+| 工具 | 行为 | 关键方法 |
+|------|------|---------|
+| select | 左键平移画布 | mousePressEvent is_panning |
+| blur | 框选→黑色填充打码 | apply_blur() |
+| pen | 自由画笔 | apply_pen_lines() |
+| rect | **新增**：拖动框选→在图上画规则矩形边框（不填充），颜色/粗细复用画笔设置 | apply_rect_frame() |
+| crop | 框选裁剪 | apply_crop() |
+
+rect 实现要点：painted_items 里临时项 type="rect_preview"（虚线预览），松手后映射到图像坐标、intersected 限制范围、QPen SolidLine + MiterJoin 画到 current_image，先 save_history() 支持 Ctrl+Z。
 
 ## 录屏转GIF 架构（关键类与方法）
 | 组件 | 位置/说明 |
