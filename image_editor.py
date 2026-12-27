@@ -6,11 +6,14 @@
 
 import sys
 import os
+import io
+import time
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
                              QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox)
-from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen
-from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile, QTimer
+from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen, QImage
+from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QFile, QTimer, QThread, pyqtSignal, QMimeData
+from PIL import Image
 
 
 class ImageEditorWindow(QMainWindow):
@@ -88,9 +91,9 @@ class ImageEditorWindow(QMainWindow):
         layout.addWidget(tool_label)
 
         self.tool_buttons = {}
-        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪"), ("whiteboard", "新建白板"), ("screenshot", "屏幕截图")]:
+        for tool, label in [("select", "选择/平移"), ("blur", "打码"), ("pen", "画笔"), ("crop", "裁剪"), ("whiteboard", "新建白板"), ("screenshot", "屏幕截图"), ("record_gif", "录屏转GIF")]:
             btn = QPushButton(label)
-            if tool in ["whiteboard", "screenshot"]:
+            if tool in ["whiteboard", "screenshot", "record_gif"]:
                 btn.clicked.connect(lambda checked, t=tool: self.on_action_tool_clicked(t))
             else:
                 btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
@@ -258,6 +261,8 @@ class ImageEditorWindow(QMainWindow):
             self.create_whiteboard()
         elif tool == "screenshot":
             self.start_screenshot()
+        elif tool == "record_gif":
+            self.start_record_gif()
 
     def set_tool(self, tool):
         """设置当前工具"""
@@ -266,7 +271,7 @@ class ImageEditorWindow(QMainWindow):
 
         # 更新按钮状态
         for name, btn in self.tool_buttons.items():
-            if name in ["whiteboard", "screenshot"]:
+            if name in ["whiteboard", "screenshot", "record_gif"]:
                 btn.setStyleSheet("")
             elif name == tool:
                 btn.setStyleSheet("background-color: #4CAF50; color: white;")
@@ -957,6 +962,289 @@ class ImageDisplayWidget(QWidget):
 
         self.refresh()
         self.parent.status_bar.showMessage("已应用打码")
+
+
+    def start_record_gif(self):
+        """启动录屏转GIF：先框选区域，松手后开始计时录制"""
+        self.recording_overlay = RecordingOverlay(self)
+        self.recording_overlay.showFullScreen()
+
+    def _stop_recording_and_generate(self):
+        """停止录制并在后台线程生成 GIF"""
+        overlay = self.recording_overlay
+        self.recording_overlay = None
+        if not overlay:
+            return
+
+        frames = overlay.stop_recording()
+        overlay.close()
+        overlay.deleteLater()
+
+        if not frames or len(frames) < 2:
+            self.status_bar.showMessage("录制时间太短，未生成 GIF")
+            return
+
+        # 后台线程生成 GIF，避免阻塞 UI
+        thread = GifEncodeThread(frames, max_width=960, fps=8)
+        thread.gif_ready.connect(self._on_gif_ready, Qt.DirectConnection)
+        thread.failed.connect(lambda msg: QMessageBox.warning(self, "错误", f"GIF 生成失败：{msg}"), Qt.DirectConnection)
+        thread.finished.connect(thread.deleteLater)
+        self.status_bar.showMessage("正在生成 GIF，请稍候…")
+        thread.start()
+
+    def _on_gif_ready(self, gif_bytes):
+        """GIF 生成完成：保存文件并复制到剪贴板"""
+        default_name = "recording_%s.gif" % time.strftime("%Y%m%d_%H%M%S")
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "保存 GIF", default_name, "GIF Files (*.gif)")
+        if file_path:
+            with open(file_path, "wb") as f:
+                f.write(gif_bytes)
+            size_mb = len(gif_bytes) / (1024 * 1024)
+            self.status_bar.showMessage(f"GIF 已保存：{file_path} ({size_mb:.1f}MB)")
+
+            # 同时把 GIF 字节放进剪贴板，方便直接粘贴到聊天窗口
+            clipboard = QApplication.clipboard()
+            data = QMimeData()
+            data.setData("image/gif", gif_bytes)
+            clipboard.setMimeData(data)
+            QMessageBox.information(
+                self, "成功",
+                f"GIF 已保存到：\n{file_path}\n\n大小 {size_mb:.1f}MB，\n并已复制到剪贴板（可直接 Ctrl+V 发送）")
+        else:
+            self.status_bar.showMessage("已取消保存，GIF 未写入文件")
+
+
+class GifEncodeThread(QThread):
+    """后台线程：将 PIL Image 帧列表编码为 GIF 字节流"""
+    gif_ready = pyqtSignal(bytes)
+    failed = pyqtSignal(str)
+
+    def __init__(self, frames, max_width=960, fps=8, parent=None):
+        super().__init__(parent)
+        self.frames = frames       # 已是 PIL.Image（主线程转换好，可跨线程安全传递）
+        self.max_width = max_width
+        self.fps = fps
+
+    @staticmethod
+    def pixmap_to_pil(pixmap):
+        """QPixmap -> PIL.Image.RGBA（必须在 GUI 主线程调用）"""
+        img = pixmap.toImage().convertToFormat(QImage.Format_RGBA8888)
+        w, h = img.width(), img.height()
+        ptr = img.constBits()
+        row_bytes = img.bytesPerLine()
+        ptr.setsize(h * row_bytes)
+        raw = bytes(ptr)
+        if row_bytes == w * 4:
+            buf = raw[:h * w * 4]
+        else:
+            buf = bytearray()
+            for y in range(h):
+                row = raw[y * row_bytes:(y + 1) * row_bytes]
+                buf.extend(row[:w * 4])
+        return Image.frombytes("RGBA", (w, h), bytes(buf))
+
+    def run(self):
+        try:
+            pil_frames = []
+            for pil_img in self.frames:
+                if pil_img.width > self.max_width:
+                    scale = self.max_width / pil_img.width
+                    new_size = (self.max_width, int(pil_img.height * scale))
+                    # NEAREST 比 LANCZOS/BILINEAR 快数倍，UI 截图场景下画质差异可忽略
+                    pil_img = pil_img.resize(new_size, Image.NEAREST)
+                pil_frames.append(pil_img.quantize(colors=128))
+
+            if not pil_frames:
+                raise RuntimeError("无有效帧")
+
+            duration_ms = int(1000 / self.fps)
+            buf = io.BytesIO()
+            pil_frames[0].save(
+                buf, format="GIF", save_all=True, append_images=pil_frames[1:],
+                duration=duration_ms, loop=0, optimize=False)
+            self.gif_ready.emit(buf.getvalue())
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class RecordingOverlay(QWidget):
+    """全屏遮罩：第一步框选区域，第二步显示录制 HUD 并开始抓帧"""
+
+    MAX_SECONDS = 60
+    FPS = 8
+
+    def __init__(self, main_window):
+        super().__init__()
+        self.main_window = main_window
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+
+        self.phase = "select"  # select -> recording
+        self.start_pos = None
+        self.current_pos = None
+        self.selecting = False
+
+        self.region_rect = None       # 虚拟桌面坐标下的录制区域
+        self.frames = []              # 抓到的 QPixmap 列表
+        self.elapsed_ms = 0
+        self._t0 = None
+        self.capture_timer = None
+        self.hud_timer = None
+        self.hide_main = True
+
+    # ---------- 阶段一：框选 ----------
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self.phase == "select":
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 100))
+            painter.setPen(QColor(255, 255, 255))
+            hint = "请拖拽鼠标框选要录制的区域（Esc 取消）"
+            painter.drawText(self.rect().adjusted(0, 30, 0, 0), Qt.AlignLeft, hint)
+            if self.start_pos and self.current_pos:
+                rect = QRectF(self.start_pos, self.current_pos).normalized()
+                pen = QPen(QColor(0, 200, 120), 2, Qt.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(QColor(0, 200, 120, 30))
+                painter.drawRect(rect)
+        else:
+            # 录制中：画暗色背景 + HUD
+            painter.fillRect(self.rect(), QColor(0, 0, 0, 60))
+            elapsed_s = self.elapsed_ms // 1000
+            remain = self.MAX_SECONDS - elapsed_s
+            color = QColor(255, 80, 80) if remain <= 5 else QColor(255, 255, 255)
+            painter.setPen(color)
+            from PyQt5.QtGui import QFont
+            font = QFont()
+            font.setPointSize(28)
+            font.setBold(True)
+            painter.setFont(font)
+            text = f"REC  {elapsed_s}s / {self.MAX_SECONDS}s   (Esc 停止)"
+            painter.drawText(self.rect().adjusted(20, 20, 0, 0), Qt.AlignLeft, text)
+
+    def mousePressEvent(self, event):
+        if self.phase != "select":
+            return
+        if event.button() == Qt.LeftButton:
+            self.start_pos = event.pos()
+            self.current_pos = event.pos()
+            self.selecting = True
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        if self.phase == "select" and self.selecting:
+            self.current_pos = event.pos()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self.phase != "select" or event.button() != Qt.LeftButton:
+            return
+        if not self.selecting:
+            return
+        self.selecting = False
+        end_pos = event.pos()
+        rect = QRectF(self.start_pos, end_pos).normalized().toRect()
+
+        if rect.width() < 50 or rect.height() < 50:
+            # 区域太小，视为取消
+            self.close()
+            self.main_window.status_bar.showMessage("录制区域太小，已取消")
+            return
+
+        # 确认隐藏主窗口再开始录制
+        reply = QMessageBox.question(
+            self, "开始录屏",
+            f"录制区域：{rect.width()} × {rect.height()}\n"
+            f"最长 {self.__class__.MAX_SECONDS} 秒，按 Esc 随时停止。\n\n"
+            "是否隐藏本软件界面后再开始？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        self.hide_main = (reply == QMessageBox.Yes)
+        self._begin_recording(rect)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            if self.phase == "select":
+                self.close()
+                self.main_window.status_bar.showMessage("已取消录屏")
+            else:
+                self._finish_recording()
+        super().keyPressEvent(event)
+
+    # ---------- 阶段二：录制 ----------
+    def _begin_recording(self, region_rect):
+        self.phase = "recording"
+        self.region_rect = region_rect
+        self.frames = []
+        self.elapsed_ms = 0
+        self._t0 = time.time()
+
+        if self.hide_main and self.main_window:
+            self.main_window.hide()
+
+        # 每帧间隔
+        interval_ms = int(1000 / self.FPS)
+        self.capture_timer = QTimer(self)
+        self.capture_timer.timeout.connect(self._capture_frame)
+        self.capture_timer.start(interval_ms)
+
+        self.hud_timer = QTimer(self)
+        self.hud_timer.timeout.connect(self._tick_hud)
+        self.hud_timer.start(200)
+
+        self._capture_frame()  # 立即抓第一帧
+        self.update()
+
+    def _capture_frame(self):
+        if self.phase != "recording" or not self.region_rect:
+            return
+        screens = QApplication.screens()
+        if not screens:
+            return
+        primary = QApplication.primaryScreen()
+        desktop = QApplication.desktop()
+        r = self.region_rect
+        pixmap = primary.grabWindow(desktop.winId(), r.x(), r.y(), r.width(), r.height())
+        if not pixmap.isNull():
+            # 在主线程立即把 QPixmap 转成 PIL Image（QPixmap 不能跨线程使用）
+            pil_img = GifEncodeThread.pixmap_to_pil(pixmap)
+            if pil_img is not None:
+                self.frames.append(pil_img)
+
+    def _tick_hud(self):
+        if self._t0 is None:
+            return
+        now_ms = int((time.time() - self._t0) * 1000)
+        self.elapsed_ms = now_ms
+        self.update()
+        if now_ms >= self.MAX_SECONDS * 1000:
+            self._finish_recording()
+
+    def _finish_recording(self):
+        if self.phase != "recording":
+            return
+        self.phase = "done"
+        if self.capture_timer:
+            self.capture_timer.stop()
+        if self.hud_timer:
+            self.hud_timer.stop()
+        self._t0 = None
+        self.main_window._stop_recording_and_generate()
+
+    def stop_recording(self):
+        """供主窗口调用：返回帧列表"""
+        return self.frames
+
+    def closeEvent(self, event):
+        if self.phase == "recording":
+            # 意外关闭时也要停掉定时器，避免泄漏
+            if self.capture_timer:
+                self.capture_timer.stop()
+            if self.hud_timer:
+                self.hud_timer.stop()
+        if self.hide_main and self.main_window and self.phase != "done":
+            self.main_window.show()
+            self.main_window.raise_()
+            self.main_window.activateWindow()
+        event.accept()
 
 
 class ScreenshotOverlay(QWidget):
