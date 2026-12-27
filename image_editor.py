@@ -512,23 +512,16 @@ class ImageEditorWindow(QMainWindow):
     # ==================== 录屏转GIF ====================
 
     def start_record_gif(self):
-        """启动录屏转GIF：先问是否隐藏本窗口，然后截图供框选"""
-        reply = QMessageBox.question(
-            self, "录屏转GIF",
-            "录制时是否隐藏本软件界面？\n（推荐隐藏，避免录到工具栏）",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        hide_main = (reply == QMessageBox.Yes)
+        """启动录屏转GIF：无条件自动隐藏主窗口，然后截图供框选"""
+        self.hide()
+        # 延时 400ms 确保主窗口完全隐藏且不留痕迹
+        QTimer.singleShot(400, lambda: self._show_recording_selection())
 
-        if hide_main:
-            self.hide()
-            QTimer.singleShot(400, lambda: self._show_recording_selection(hide_main))
-        else:
-            QTimer.singleShot(200, lambda: self._show_recording_selection(hide_main))
-
-    def _show_recording_selection(self, hide_main):
+    def _show_recording_selection(self):
         """截取当前屏幕作为背景，弹出框选 overlay"""
         screens = QApplication.screens()
         if not screens:
+            self.show()
             return
         min_x = min(s.geometry().x() for s in screens)
         min_y = min(s.geometry().y() for s in screens)
@@ -541,8 +534,9 @@ class ImageEditorWindow(QMainWindow):
         primary = QApplication.primaryScreen()
         pixmap = primary.grabWindow(desktop.winId(), min_x, min_y, total_w, total_h)
 
+        # 传入 hide_main=True，让 overlay 关闭或取消时自动恢复主窗口
         self.recording_overlay = RecordingOverlay(
-            self, pixmap, hide_main,
+            self, pixmap, hide_main=True,
             virtual_origin_x=min_x, virtual_origin_y=min_y,
             virtual_width=total_w, virtual_height=total_h)
         self.recording_overlay.move(min_x, min_y)
