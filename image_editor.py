@@ -573,6 +573,11 @@ class ImageEditorWindow(QMainWindow):
         self._rec_indicator.raise_()
         self._rec_indicator.activateWindow()
 
+        # 显示录制区域边框（半透明绿色矩形框，鼠标穿透，不干扰操作）
+        self._rec_border = RecordingRegionBorder(region_rect)
+        self._rec_border.show()
+        self._rec_border.raise_()
+
         # 注册全局快捷键 Esc（ApplicationShortcut 不依赖窗口焦点）
         self._rec_esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
         self._rec_esc_shortcut.setContext(Qt.ApplicationShortcut)
@@ -624,6 +629,10 @@ class ImageEditorWindow(QMainWindow):
             self._rec_indicator.close()
             self._rec_indicator.deleteLater()
             del self._rec_indicator
+        if hasattr(self, "_rec_border"):
+            self._rec_border.close()
+            self._rec_border.deleteLater()
+            del self._rec_border
 
         frames = self._rec_frames
         self._rec_frames = []
@@ -1355,6 +1364,37 @@ class RecordingIndicator(QWidget):
         if btn_rect.contains(event.pos()):
             self.stop_clicked.emit()
         super().mousePressEvent(event)
+
+
+class RecordingRegionBorder(QWidget):
+    """录制区域的绿色边框提示（鼠标穿透，不干扰操作）"""
+
+    BORDER_WIDTH = 3
+
+    def __init__(self, region_rect):
+        super().__init__()
+        self.region_rect = region_rect
+
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
+                            Qt.Tool | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        # 窗口只覆盖录制区域（含边框宽度）
+        bw = self.BORDER_WIDTH
+        self.setGeometry(
+            region_rect.x() - bw,
+            region_rect.y() - bw,
+            region_rect.width() + bw * 2,
+            region_rect.height() + bw * 2
+        )
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(0, 220, 100, 200), self.BORDER_WIDTH)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(self.rect())
 
 
 class ScreenshotOverlay(QWidget):
