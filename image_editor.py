@@ -640,7 +640,7 @@ class ImageEditorWindow(QMainWindow):
             self.status_bar.showMessage("录制时间太短，未生成 GIF")
             return
 
-        thread = GifEncodeThread(frames, max_width=960, fps=RecordingOverlay.FPS)
+        thread = GifEncodeThread(frames, max_width=1440, fps=RecordingOverlay.FPS)
         thread.gif_ready.connect(self._on_gif_ready)
         thread.failed.connect(self._on_gif_failed)
         self.status_bar.showMessage("正在生成 GIF，请稍候…")
@@ -1171,8 +1171,8 @@ class GifEncodeThread(QThread):
                 if pil_img.width > self.max_width:
                     scale = self.max_width / pil_img.width
                     new_size = (self.max_width, int(pil_img.height * scale))
-                    # NEAREST 比 LANCZOS/BILINEAR 快数倍，UI 截图场景下画质差异可忽略
-                    pil_img = pil_img.resize(new_size, Image.NEAREST)
+                    # BILINEAR 消除文字边缘锯齿，提升人眼可读性
+                    pil_img = pil_img.resize(new_size, Image.BILINEAR)
                 pil_frames.append(pil_img.quantize(colors=128))
 
             if not pil_frames:
