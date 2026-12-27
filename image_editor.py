@@ -659,7 +659,9 @@ class ImageEditorWindow(QMainWindow):
 
     def _on_gif_ready(self, gif_bytes):
         """GIF 生成完成：保存文件并复制到剪贴板"""
-        default_name = "recording_%s.gif" % time.strftime("%Y%m%d_%H%M%S")
+        default_dir = os.path.join(os.path.expanduser("~"), "Downloads", "轻影截图打码专家")
+        os.makedirs(default_dir, exist_ok=True)
+        default_name = os.path.join(default_dir, "recording_%s.gif" % time.strftime("%Y%m%d_%H%M%S"))
         file_path, _ = QFileDialog.getSaveFileName(
             self, "保存 GIF", default_name, "GIF Files (*.gif)")
         if file_path:
