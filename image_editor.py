@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
                              QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox, QShortcut, QSpinBox)
 from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen, QImage
-from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QRect, QFile, QTimer, QThread, pyqtSignal, QMimeData
+from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QRect, QFile, QTimer, QThread, pyqtSignal, QMimeData, QSettings
 from PIL import Image
 
 
@@ -42,6 +42,9 @@ class ImageEditorWindow(QMainWindow):
         self.mouse_pressed = False
         self.mouse_pos = None
         self.mark_start_pos = None
+
+        # 设置持久化（录屏默认保存路径等）
+        self.settings = QSettings("轻影截图打码专家", "ImageEditor")
 
         # 启用拖拽和剪贴板
         self.setAcceptDrops(True)
@@ -99,6 +102,13 @@ class ImageEditorWindow(QMainWindow):
                 btn.clicked.connect(lambda checked, t=tool: self.set_tool(t))
             self.tool_buttons[tool] = btn
             layout.addWidget(btn)
+
+        # 录屏默认保存路径设置（放在"录屏转GIF"按钮下方）
+        self.rec_dir_btn = QPushButton("设置保存路径…")
+        self.rec_dir_btn.setToolTip("设置录屏 GIF 的默认保存文件夹")
+        self.rec_dir_btn.clicked.connect(self.set_recording_save_dir)
+        layout.addWidget(self.rec_dir_btn)
+        self._update_rec_dir_label()
 
         layout.addSpacing(15)
 
@@ -524,6 +534,48 @@ class ImageEditorWindow(QMainWindow):
 
     # ==================== 录屏转GIF ====================
 
+    def _get_recording_save_dir(self):
+        """获取录屏 GIF 默认保存目录（持久化设置，首次使用回退到桌面"录屏"文件夹）"""
+        d = self.settings.value("recording_save_dir", "")
+        if not d:
+            candidates = [
+                os.path.join(os.path.expanduser("~"), "Desktop", "录屏"),
+                os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "录屏"),
+            ]
+            # 用 .NET API 获取真实桌面路径（处理 OneDrive/自定义桌面重定向）
+            try:
+                import ctypes
+                from ctypes import wintypes
+                buf = wintypes.LPWSTR()
+                result = ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0x20, wintypes.byref(buf))
+                if result == 0 and buf.value:
+                    candidates.append(os.path.join(buf.value, "录屏"))
+            except Exception:
+                pass
+            for c in candidates:
+                if os.path.isdir(c):
+                    d = c
+                    break
+            else:
+                d = candidates[0]
+        return d
+
+    def set_recording_save_dir(self):
+        """手动设置录屏 GIF 默认保存路径"""
+        current = self._get_recording_save_dir()
+        d = QFileDialog.getExistingDirectory(
+            self, "选择录屏 GIF 默认保存文件夹", current)
+        if d:
+            self.settings.setValue("recording_save_dir", d)
+            self._update_rec_dir_label()
+            self.status_bar.showMessage(f"录屏保存路径已更新：{d}")
+
+    def _update_rec_dir_label(self):
+        """按钮文字显示当前保存路径的末级目录名"""
+        d = self._get_recording_save_dir()
+        name = os.path.basename(os.path.normpath(d)) or d
+        self.rec_dir_btn.setText(f"保存路径：{name}")
+
     def start_record_gif(self):
         """启动录屏转GIF：无条件自动隐藏主窗口，然后截图供框选"""
         self.hide()
@@ -666,8 +718,12 @@ class ImageEditorWindow(QMainWindow):
 
     def _on_gif_ready(self, gif_bytes):
         """GIF 生成完成：保存文件并复制到剪贴板"""
-        default_dir = r"D:\轻影截图打码专家录屏"
-        os.makedirs(default_dir, exist_ok=True)
+        default_dir = self._get_recording_save_dir()
+        try:
+            os.makedirs(default_dir, exist_ok=True)
+        except OSError as e:
+            QMessageBox.warning(self, "错误", f"无法创建保存目录：\n{default_dir}\n\n{e}")
+            return
         default_name = os.path.join(default_dir, "recording_%s.gif" % time.strftime("%Y%m%d_%H%M%S"))
         file_path, _ = QFileDialog.getSaveFileName(
             self, "保存 GIF", default_name, "GIF Files (*.gif)")
