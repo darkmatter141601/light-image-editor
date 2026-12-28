@@ -4,6 +4,7 @@
 - **项目**：轻影截图打码专家（PyQt5 单文件应用）
 - **当前功能**：录屏转GIF、矩形标记、画笔粗细数字输入框已全部完成并已推送 GitHub（最新提交 `819bb90`）
 - **画质参数（已调优到用户满意）**：1440px 宽 / BILINEAR 缩放 / 8 FPS / 128色量化 / 上限60s
+- **保存路径**：支持手动设置（工具栏"保存路径：xxx"按钮），持久化到 QSettings；首次使用回退到桌面"录屏"文件夹（自动探测 OneDrive/自定义桌面重定向）
 
 ## 核心文件
 - 主程序：[image_editor.py](image_editor.py)（单文件，约1370行）
@@ -30,7 +31,9 @@ rect 实现要点：painted_items 里临时项 type="rect_preview"（虚线预�
 | `_rec_capture_frame()` | 主线程 grabWindow → `GifEncodeThread.pixmap_to_pil()` 立即转 PIL（QPixmap不可跨线程） |
 | `GifEncodeThread` | QThread 后台编码：BILINEAR缩放到≤1440px + quantize(128) + PIL GIF |
 | `_rec_stop_and_generate()` | 停止：清定时器/指示器/边框/快捷键，恢复主窗口，启动编码线程 |
-| `_on_gif_ready()` | 保存对话框（默认目录 `D:\轻影截图打码专家录屏`，自动创建）→写文件→剪贴板 setUrls([QUrl.fromLocalFile]) |
+| `_on_gif_ready()` | 保存对话框（默认目录来自 `_get_recording_save_dir()`，自动创建）→写文件→剪贴板 setUrls([QUrl.fromLocalFile]) |
+| `_get_recording_save_dir()` | 读 QSettings("recording_save_dir")；未设置时按顺序探测：`~/Desktop/录屏`、`~/OneDrive/Desktop/录屏`、Shell API 真实桌面下的"录屏" |
+| `set_recording_save_dir()` | 弹文件夹选择框，写入 QSettings 并更新按钮文字 |
 | `RecordingIndicator` | 角落浮窗 "● REC x/60s" + "■ 停止"按钮（stop_clicked 信号） |
 | `RecordingRegionBorder` | 录制区域绿色边框提示窗（鼠标穿透 WindowTransparentForInput） |
 
@@ -56,5 +59,4 @@ python image_editor.py
 
 ## 已知待办（用户下次可能提出的修改）
 - [ ] 画质进一步调整备选方案：颜色数 128→256（体积再涨一截）
-- [ ] 用户提到"还有一些小地方想改"——具体需求见新对话
 - [ ] 可选增强：右键框选直接录全屏、GIF 生成进度条
