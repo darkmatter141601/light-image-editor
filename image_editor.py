@@ -204,6 +204,15 @@ class ImageEditorWindow(QMainWindow):
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("请加载图片 (或拖拽图片到窗口)")
 
+        # GIF 编码进度条（默认隐藏）
+        from PyQt5.QtWidgets import QProgressBar
+        self.gif_progress = QProgressBar()
+        self.gif_progress.setRange(0, 100)
+        self.gif_progress.setValue(0)
+        self.gif_progress.setFixedWidth(200)
+        self.gif_progress.hide()
+        self.status_bar.addPermanentWidget(self.gif_progress)
+
         # 设置快捷键
         self.set_clipboard()
 
@@ -859,16 +868,29 @@ class ImageEditorWindow(QMainWindow):
         thread = GifEncodeThread(frames, max_width=1440, fps=RecordingOverlay.FPS)
         thread.gif_ready.connect(self._on_gif_ready)
         thread.failed.connect(self._on_gif_failed)
-        self.status_bar.showMessage("正在生成 GIF，请稍候…")
+        thread.progress.connect(self._on_gif_progress)
+        # 显示进度条
+        self.gif_progress.setValue(0)
+        self.gif_progress.show()
+        self.status_bar.showMessage("正在生成 GIF…")
         self._rec_encode_thread = thread
         thread.start()
 
+    def _on_gif_progress(self, percent):
+        """GIF 编码进度回调"""
+        self.gif_progress.setValue(percent)
+        self.status_bar.showMessage(f"正在生成 GIF… {percent}%")
+
     def _on_gif_failed(self, msg):
         """GIF 编码失败回调（主线程）"""
+        self.gif_progress.hide()
         QMessageBox.warning(self, "错误", f"GIF 生成失败：{msg}")
 
     def _on_gif_ready(self, gif_bytes):
         """GIF 生成完成：保存文件并复制到剪贴板"""
+        # 隐藏进度条
+        self.gif_progress.hide()
+
         default_dir = self._get_recording_save_dir()
         try:
             os.makedirs(default_dir, exist_ok=True)
@@ -882,7 +904,7 @@ class ImageEditorWindow(QMainWindow):
             with open(file_path, "wb") as f:
                 f.write(gif_bytes)
             size_mb = len(gif_bytes) / (1024 * 1024)
-            self.status_bar.showMessage(f"GIF 已保存：{file_path} ({size_mb:.1f}MB)")
+            self.status_bar.showMessage(f"GIF 已保存：{file_path} ({size_mb:.1f}MB)", 5000)
 
             # 复制文件到剪贴板（以文件形式，Ctrl+V 可直接粘贴为文件）
             clipboard = QApplication.clipboard()
@@ -890,11 +912,9 @@ class ImageEditorWindow(QMainWindow):
             from PyQt5.QtCore import QUrl
             data.setUrls([QUrl.fromLocalFile(file_path)])
             clipboard.setMimeData(data)
-            QMessageBox.information(
-                self, "成功",
-                f"GIF 已保存到：\n{file_path}\n\n大小 {size_mb:.1f}MB，\n文件已复制到剪贴板（Ctrl+V 可粘贴到任意位置）")
+            # 不弹出成功提示框，只在状态栏显示
         else:
-            self.status_bar.showMessage("已取消保存，GIF 未写入文件")
+            self.status_bar.showMessage("已取消保存，GIF 未写入文件", 5000)
 
 
 class ImageDisplayWidget(QWidget):
@@ -1457,6 +1477,7 @@ class GifEncodeThread(QThread):
     """后台线程：将 PIL Image 帧列表编码为 GIF 字节流"""
     gif_ready = pyqtSignal(bytes)   # 自动 QueuedConnection（跨线程）
     failed = pyqtSignal(str)
+    progress = pyqtSignal(int)      # 进度信号（0-100）
 
     def __init__(self, frames, max_width=960, fps=8, parent=None):
         super().__init__(parent)
@@ -1484,14 +1505,17 @@ class GifEncodeThread(QThread):
 
     def run(self):
         try:
+            total_frames = len(self.frames)
             pil_frames = []
-            for pil_img in self.frames:
+            for idx, pil_img in enumerate(self.frames):
                 if pil_img.width > self.max_width:
                     scale = self.max_width / pil_img.width
                     new_size = (self.max_width, int(pil_img.height * scale))
                     # BILINEAR 消除文字边缘锯齿，提升人眼可读性
                     pil_img = pil_img.resize(new_size, Image.BILINEAR)
                 pil_frames.append(pil_img.quantize(colors=128))
+                # 发送进度（处理帧的进度占 50%）
+                self.progress.emit(int((idx + 1) * 50 / total_frames))
 
             if not pil_frames:
                 raise RuntimeError("无有效帧")
@@ -1501,6 +1525,8 @@ class GifEncodeThread(QThread):
             pil_frames[0].save(
                 buf, format="GIF", save_all=True, append_images=pil_frames[1:],
                 duration=duration_ms, loop=0, optimize=False)
+            # 编码完成，发送 100%
+            self.progress.emit(100)
             self.gif_ready.emit(buf.getvalue())
         except Exception as e:
             self.failed.emit(str(e))
@@ -1630,11 +1656,21 @@ class RecordingIndicator(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(300, 70)
 
-        # 定位到录制区域的右上角外侧
+        # 定位到录制区域上方（确保不进入录制区域）
         screen = QApplication.primaryScreen().geometry()
-        x = min(region_rect.x() + region_rect.width() - 300, screen.right() - 310)
-        y = max(region_rect.y() - 80, 5)
-        self.move(max(x, 5), max(y, 5))
+        # 优先放在录制区域正上方
+        x = region_rect.x()
+        y = region_rect.y() - 80
+
+        # 如果上方空间不足，放到下方
+        if y < 5:
+            y = region_rect.y() + region_rect.height() + 10
+
+        # 确保在屏幕范围内
+        x = max(5, min(x, screen.right() - 310))
+        y = max(5, min(y, screen.bottom() - 80))
+
+        self.move(x, y)
 
     def update_time(self, elapsed_ms):
         self.elapsed_ms = elapsed_ms
