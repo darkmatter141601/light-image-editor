@@ -11,9 +11,138 @@ import time
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QAction,
                              QFileDialog, QMessageBox, QSlider, QLabel,
                              QHBoxLayout, QVBoxLayout, QPushButton, QStatusBar, QComboBox, QShortcut, QSpinBox)
-from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen, QImage
+from PyQt5.QtGui import QPixmap, QPainter, QColor, QPen, QBrush, QIcon, QDropEvent, QKeySequence, QClipboard, QScreen, QImage, QCursor
+import ctypes
+from ctypes import wintypes
 from PyQt5.QtCore import Qt, QPoint, QPointF, QRectF, QRect, QFile, QTimer, QThread, pyqtSignal, QMimeData, QSettings
 from PIL import Image
+
+# ==================== Windows 光标抓取（ctypes） ====================
+_user32 = ctypes.windll.user32 if os.name == "nt" else None
+_gdi32 = ctypes.windll.gdi32 if os.name == "nt" else None
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD)]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 4)]
+
+
+class _ICONINFO(ctypes.Structure):
+    _fields_ = [("fIcon", wintypes.BOOL), ("xHotspot", wintypes.UINT),
+                ("yHotspot", wintypes.UINT), ("hbmMask", wintypes.HBITMAP),
+                ("hbmColor", wintypes.HBITMAP)]
+
+
+def _grab_system_cursor_rgba():
+    """
+    获取当前系统鼠标光标的 RGBA 字节流和热点位置。
+    返回 (width, height, hotspot_x, hotspot_y, rgba_bytes) 或 None（失败时）。
+    使用 AND 掩码作为形状来源，颜色用黑/白二值（系统箭头光标是黑白配色）。
+    """
+    if not _user32 or not _gdi32:
+        return None
+    hcursor = _user32.GetCursor()
+    if not hcursor:
+        return None
+    icon_info = _ICONINFO()
+    if not _user32.GetIconInfo(wintypes.HICON(hcursor), ctypes.byref(icon_info)):
+        return None
+    hot_x, hot_y = icon_info.xHotspot, icon_info.yHotspot
+    xor_h = int(icon_info.hbmMask)
+    and_h = int(icon_info.hbmColor)
+
+    dc = _user32.GetDC(0)
+    _gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.ULONG,
+                                 wintypes.ULONG, ctypes.c_void_p,
+                                 ctypes.POINTER(_BITMAPINFO), wintypes.ULONG]
+    _gdi32.GetDIBits.restype = wintypes.INT
+
+    # 查询位图尺寸
+    bmp_info = _BITMAPINFO()
+    bmp_info.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    _gdi32.GetDIBits(dc, wintypes.HBITMAP(xor_h), 0, 0, None,
+                     ctypes.byref(bmp_info), 0)
+    w = abs(bmp_info.bmiHeader.biWidth)
+    h = abs(bmp_info.bmiHeader.biHeight)
+    if w <= 0 or h <= 0:
+        _user32.ReleaseDC(0, dc)
+        _gdi32.DeleteObject(wintypes.HBITMAP(xor_h))
+        _gdi32.DeleteObject(wintypes.HBITMAP(and_h))
+        return None
+
+    # 获取 AND 掩码（1bpp）：1=不透明可见，0=透明
+    row_bytes_and = ((w + 31) // 32) * 4
+    and_buf = ctypes.create_string_buffer(row_bytes_and * h)
+    bi_and = _BITMAPINFO()
+    bi_and.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    bi_and.bmiHeader.biWidth = w
+    bi_and.bmiHeader.biHeight = -h  # top-down
+    bi_and.bmiHeader.biPlanes = 1
+    bi_and.bmiHeader.biBitCount = 1
+    bi_and.bmiHeader.biCompression = 0
+    ok_and = _gdi32.GetDIBits(dc, wintypes.HBITMAP(and_h), 0, h, and_buf,
+                              ctypes.byref(bi_and), 0)
+    if ok_and != h:
+        _user32.ReleaseDC(0, dc)
+        _gdi32.DeleteObject(wintypes.HBITMAP(xor_h))
+        _gdi32.DeleteObject(wintypes.HBITMAP(and_h))
+        return None
+    and_raw = bytes(and_buf[:row_bytes_and * h])
+
+    # 尝试获取 XOR 颜色（32bpp BI_BITFIELDS），失败则回退到 AND 掩码（黑白二值）
+    xor_buf = ctypes.create_string_buffer(w * h * 4)
+    bi_xor = _BITMAPINFO()
+    bi_xor.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    bi_xor.bmiHeader.biWidth = w
+    bi_xor.bmiHeader.biHeight = -h
+    bi_xor.bmiHeader.biPlanes = 1
+    bi_xor.bmiHeader.biBitCount = 32
+    bi_xor.bmiHeader.biCompression = 3  # BI_BITFIELDS
+    bi_xor.bmiColors[0] = 0x00FF0000
+    bi_xor.bmiColors[1] = 0x0000FF00
+    bi_xor.bmiColors[2] = 0x000000FF
+    bi_xor.bmiColors[3] = 0xFF000000
+    ok_xor = _gdi32.GetDIBits(dc, wintypes.HBITMAP(xor_h), 0, h, xor_buf,
+                              ctypes.byref(bi_xor), 3)
+    use_32bit = (ok_xor == h)
+
+    _user32.ReleaseDC(0, dc)
+    _gdi32.DeleteObject(wintypes.HBITMAP(xor_h))
+    _gdi32.DeleteObject(wintypes.HBITMAP(and_h))
+
+    xor_raw = bytes(xor_buf[:w * h * 4]) if use_32bit else and_raw
+
+    # 合成 RGBA
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            byte_idx = y * row_bytes_and + (x // 8)
+            bit_mask = 0x80 >> (x % 8)
+            a_and = (and_raw[byte_idx] & bit_mask) != 0
+
+            if use_32bit:
+                i = (y * w + x) * 4
+                b, g, r, a_xor = xor_raw[i], xor_raw[i+1], xor_raw[i+2], xor_raw[i+3]
+                a_xor_visible = (a_xor & 0x80) != 0
+            else:
+                # 1bpp 回退：AND 掩码位为 1 表示可见，颜色用黑色
+                x_bit = (xor_raw[byte_idx] & bit_mask) != 0
+                r = g = b = 0 if x_bit else 255
+                a_xor_visible = True
+
+            alpha = 255 if (a_and or a_xor_visible) else 0
+            o = (y * w + x) * 4
+            out[o], out[o+1], out[o+2], out[o+3] = r, g, b, alpha
+
+    return w, h, hot_x, hot_y, bytes(out)
 
 
 class ImageEditorWindow(QMainWindow):
@@ -28,6 +157,10 @@ class ImageEditorWindow(QMainWindow):
 
         # 工具状态
         self.current_tool = "select"  # select, blur, pen, crop
+
+        # 录屏时鼠标指针缓存（供 _rec_capture_frame 合成到帧上）
+        self._rec_cursor_img = None
+        self._rec_cursor_pos = None
         self.brush_size = 5
         self.brush_color = QColor(255, 0, 0)  # 默认红色
         self.color_map = {
@@ -661,8 +794,31 @@ class ImageEditorWindow(QMainWindow):
         desktop = QApplication.desktop()
         pixmap = primary.grabWindow(desktop.winId(), r.x(), r.y(), r.width(), r.height())
         if not pixmap.isNull():
+            # 抓取当前鼠标指针（系统光标不会出现在截图中，需手动合成）
+            cursor_pos = QCursor.pos()
+            cursor_rgba = _grab_system_cursor_rgba()
+            if cursor_rgba is not None:
+                cw, ch, hot_x, hot_y, rgba_bytes = cursor_rgba
+                self._rec_cursor_img = Image.frombytes("RGBA", (cw, ch), rgba_bytes)
+                # 热点是光标左上角相对坐标，实际绘制位置 = 鼠标位置 - 热点偏移
+                self._rec_cursor_pos = (cursor_pos.x() - hot_x, cursor_pos.y() - hot_y)
+            else:
+                self._rec_cursor_img = None
+                self._rec_cursor_pos = None
+
             pil_img = GifEncodeThread.pixmap_to_pil(pixmap)
             if pil_img is not None:
+                # 把鼠标指针画到帧上，录屏效果与人眼一致
+                if self._rec_cursor_img is not None and self._rec_cursor_pos is not None:
+                    cx, cy = self._rec_cursor_pos
+                    if r.x() <= cx < r.x() + r.width() and r.y() <= cy < r.y() + r.height():
+                        try:
+                            img = pil_img.convert("RGBA")
+                            img.alpha_composite(
+                                self._rec_cursor_img, (cx - r.x(), cy - r.y()))
+                            pil_img = img.convert("RGB")
+                        except Exception:
+                            pass
                 self._rec_frames.append(pil_img)
 
     def _rec_tick(self):
@@ -692,6 +848,8 @@ class ImageEditorWindow(QMainWindow):
             self._rec_border.close()
             self._rec_border.deleteLater()
             del self._rec_border
+        self._rec_cursor_img = None
+        self._rec_cursor_pos = None
 
         frames = self._rec_frames
         self._rec_frames = []
