@@ -131,14 +131,16 @@ def _grab_system_cursor_rgba():
             if use_32bit:
                 i = (y * w + x) * 4
                 b, g, r, a_xor = xor_raw[i], xor_raw[i+1], xor_raw[i+2], xor_raw[i+3]
-                a_xor_visible = (a_xor & 0x80) != 0
+                # XOR 最高位为 0 表示该像素有颜色（Windows XOR 掩码逻辑：0=可见，1=透明）
+                has_color = (a_xor & 0x80) == 0
             else:
-                # 1bpp 回退：AND 掩码位为 1 表示可见，颜色用黑色
+                # 1bpp 回退：AND 掩码位为 1 表示可见，XOR 位为 1 表示黑色填充
                 x_bit = (xor_raw[byte_idx] & bit_mask) != 0
                 r = g = b = 0 if x_bit else 255
-                a_xor_visible = True
+                has_color = True
 
-            alpha = 255 if (a_and or a_xor_visible) else 0
+            # AND 掩码：1=不透明可见，0=透明；只有 AND=1 且 XOR 有颜色的像素才显示
+            alpha = 255 if (a_and and has_color) else 0
             o = (y * w + x) * 4
             out[o], out[o+1], out[o+2], out[o+3] = r, g, b, alpha
 
