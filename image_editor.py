@@ -118,9 +118,7 @@ def _grab_system_cursor_rgba():
     _gdi32.DeleteObject(wintypes.HBITMAP(xor_h))
     _gdi32.DeleteObject(wintypes.HBITMAP(and_h))
 
-    xor_raw = bytes(xor_buf[:w * h * 4]) if use_32bit else and_raw
-
-    # 合成 RGBA
+    # 合成 RGBA（简化：只用 AND 掩码判断可见性，颜色用黑色）
     out = bytearray(w * h * 4)
     for y in range(h):
         for x in range(w):
@@ -128,19 +126,12 @@ def _grab_system_cursor_rgba():
             bit_mask = 0x80 >> (x % 8)
             a_and = (and_raw[byte_idx] & bit_mask) != 0
 
-            if use_32bit:
-                i = (y * w + x) * 4
-                b, g, r, a_xor = xor_raw[i], xor_raw[i+1], xor_raw[i+2], xor_raw[i+3]
-                # XOR 最高位为 0 表示该像素有颜色（Windows XOR 掩码逻辑：0=可见，1=透明）
-                has_color = (a_xor & 0x80) == 0
+            # AND 掩码：1=不透明可见（黑色），0=透明
+            if a_and:
+                r, g, b, alpha = 0, 0, 0, 255
             else:
-                # 1bpp 回退：AND 掩码位为 1 表示可见，XOR 位为 1 表示黑色填充
-                x_bit = (xor_raw[byte_idx] & bit_mask) != 0
-                r = g = b = 0 if x_bit else 255
-                has_color = True
+                r, g, b, alpha = 0, 0, 0, 0
 
-            # AND 掩码：1=不透明可见，0=透明；只有 AND=1 且 XOR 有颜色的像素才显示
-            alpha = 255 if (a_and and has_color) else 0
             o = (y * w + x) * 4
             out[o], out[o+1], out[o+2], out[o+3] = r, g, b, alpha
 
