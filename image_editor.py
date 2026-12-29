@@ -1656,19 +1656,39 @@ class RecordingIndicator(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(300, 70)
 
-        # 定位到录制区域上方（确保不进入录制区域）
+        # 定位到录制区域外部（确保不进入录制区域）
         screen = QApplication.primaryScreen().geometry()
-        # 优先放在录制区域正上方
-        x = region_rect.x()
-        y = region_rect.y() - 80
+        indicator_w, indicator_h = 300, 70
 
-        # 如果上方空间不足，放到下方
-        if y < 5:
-            y = region_rect.y() + region_rect.height() + 10
+        # 计算四个候选位置：上、下、左、右
+        candidates = []
+
+        # 上方：y = region.y - indicator_h - 10
+        if region_rect.y() - indicator_h - 10 >= 5:
+            candidates.append((region_rect.x(), region_rect.y() - indicator_h - 10))
+
+        # 下方：y = region.y + region.height + 10
+        if region_rect.y() + region_rect.height() + indicator_h + 10 <= screen.bottom():
+            candidates.append((region_rect.x(), region_rect.y() + region_rect.height() + 10))
+
+        # 左侧：x = region.x - indicator_w - 10
+        if region_rect.x() - indicator_w - 10 >= 5:
+            candidates.append((region_rect.x() - indicator_w - 10, region_rect.y()))
+
+        # 右侧：x = region.x + region.width + 10
+        if region_rect.x() + region_rect.width() + indicator_w + 10 <= screen.right():
+            candidates.append((region_rect.x() + region_rect.width() + 10, region_rect.y()))
+
+        # 选择第一个有效位置，如果没有则放在屏幕左上角
+        if candidates:
+            x, y = candidates[0]
+        else:
+            # 录制区域几乎覆盖整个屏幕，无法完全避开，放在屏幕最角落
+            x, y = 5, 5
 
         # 确保在屏幕范围内
-        x = max(5, min(x, screen.right() - 310))
-        y = max(5, min(y, screen.bottom() - 80))
+        x = max(5, min(x, screen.right() - indicator_w - 5))
+        y = max(5, min(y, screen.bottom() - indicator_h - 5))
 
         self.move(x, y)
 
