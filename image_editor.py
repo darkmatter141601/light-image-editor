@@ -138,6 +138,76 @@ def _grab_system_cursor_rgba():
     return w, h, hot_x, hot_y, bytes(out)
 
 
+def _erase_rect_from_frame(img, rect):
+    """
+    用相邻像素延伸填充擦除帧中指定矩形区域。
+    img: PIL.Image (RGB)
+    rect: (x, y, w, h) 要擦除的区域（图像坐标）
+    策略：从矩形上方/下方/左方/右方各取一条参考线，向矩形内部线性渐变填充，
+          这样能较好地模拟背景延续，避免生硬的纯色块。
+    """
+    x, y, w, h = rect
+    if w <= 0 or h <= 0:
+        return img
+
+    # 裁剪边界
+    x1, y1 = max(0, x), max(0, y)
+    x2, y2 = min(img.width, x + w), min(img.height, y + h)
+    cw, ch = x2 - x1, y2 - y1
+    if cw <= 0 or ch <= 0:
+        return img
+
+    # 获取四条边外的参考线（如果存在）
+    top_line = None    # y1-1 行
+    bottom_line = None # y2 行
+    left_line = None   # x1-1 列
+    right_line = None  # x2 列
+
+    if y1 > 0:
+        top_line = [img.getpixel((xx, y1 - 1)) for xx in range(x1, x2)]
+    if y2 < img.height:
+        bottom_line = [img.getpixel((xx, y2)) for xx in range(x1, x2)]
+    if x1 > 0:
+        left_line = [img.getpixel((x1 - 1, yy)) for yy in range(y1, y2)]
+    if x2 < img.width:
+        right_line = [img.getpixel((x2, yy)) for yy in range(y1, y2)]
+
+    # 对矩形内每个像素，按距离加权混合可用的参考线颜色
+    pixels = []
+    for dy in range(ch):
+        row = []
+        for dx in range(cw):
+            # 计算该点到四条边的归一化距离权重
+            weights = []  # (weight, color)
+            if top_line is not None:
+                weights.append((dy / max(ch - 1, 1), top_line[dx]))
+            if bottom_line is not None:
+                weights.append(((ch - 1 - dy) / max(ch - 1, 1), bottom_line[dx]))
+            if left_line is not None:
+                weights.append((dx / max(cw - 1, 1), left_line[dy]))
+            if right_line is not None:
+                weights.append(((cw - 1 - dx) / max(cw - 1, 1), right_line[dy]))
+
+            if not weights:
+                row.append((128, 128, 128))
+                continue
+
+            # 加权平均
+            total_w = sum(wgt for wgt, _ in weights)
+            r = int(sum(wgt * c[0] for wgt, c in weights) / total_w) if total_w > 0 else 128
+            g = int(sum(wgt * c[1] for wgt, c in weights) / total_w) if total_w > 0 else 128
+            b = int(sum(wgt * c[2] for wgt, c in weights) / total_w) if total_w > 0 else 128
+            row.append((r, g, b))
+        pixels.append(row)
+
+    # 用 putdata 一次性写入
+    flat = [px for row in pixels for px in row]
+    region = img.crop((x1, y1, x2, y2))
+    region.putdata(flat)
+    img.paste(region, (x1, y1))
+    return img
+
+
 class ImageEditorWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -767,6 +837,11 @@ class ImageEditorWindow(QMainWindow):
         self._rec_indicator.raise_()
         self._rec_indicator.activateWindow()
 
+        # 记录指示器的屏幕坐标（用于每帧擦除）
+        pos = self._rec_indicator.pos()
+        size = self._rec_indicator.size()
+        self._rec_indicator_screen_rect = (pos.x(), pos.y(), size.width(), size.height())
+
         # 显示录制区域边框（半透明绿色矩形框，鼠标穿透，不干扰操作）
         self._rec_border = RecordingRegionBorder(region_rect)
         self._rec_border.show()
@@ -810,6 +885,28 @@ class ImageEditorWindow(QMainWindow):
 
             pil_img = GifEncodeThread.pixmap_to_pil(pixmap)
             if pil_img is not None:
+                # 擦除指示器在帧中的重叠区域（用相邻像素延伸填充）
+                indicator_rect = getattr(self, "_rec_indicator_screen_rect", None)
+                if indicator_rect is not None:
+                    ix, iy, iw, ih = indicator_rect
+                    # 计算与录制区域的重叠
+                    ox1 = max(r.x(), ix)
+                    oy1 = max(r.y(), iy)
+                    ox2 = min(r.x() + r.width(), ix + iw)
+                    oy2 = min(r.y() + r.height(), iy + ih)
+                    if ox1 < ox2 and oy1 < oy2:
+                        try:
+                            # 转换为图像坐标
+                            rel_x = ox1 - r.x()
+                            rel_y = oy1 - r.y()
+                            rel_w = ox2 - ox1
+                            rel_h = oy2 - oy1
+                            img_rgb = pil_img.convert("RGB")
+                            img_rgb = _erase_rect_from_frame(img_rgb, (rel_x, rel_y, rel_w, rel_h))
+                            pil_img = img_rgb
+                        except Exception:
+                            pass
+
                 # 把鼠标指针画到帧上，录屏效果与人眼一致
                 if self._rec_cursor_img is not None and self._rec_cursor_pos is not None:
                     cx, cy = self._rec_cursor_pos
@@ -1656,41 +1753,11 @@ class RecordingIndicator(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(300, 70)
 
-        # 定位到录制区域外部（确保不进入录制区域）
+        # 固定在屏幕右上角（录制时会从 GIF 中擦除，位置不影响最终效果）
         screen = QApplication.primaryScreen().geometry()
-        indicator_w, indicator_h = 300, 70
-
-        # 计算四个候选位置：上、下、左、右
-        candidates = []
-
-        # 上方：y = region.y - indicator_h - 10
-        if region_rect.y() - indicator_h - 10 >= 5:
-            candidates.append((region_rect.x(), region_rect.y() - indicator_h - 10))
-
-        # 下方：y = region.y + region.height + 10
-        if region_rect.y() + region_rect.height() + indicator_h + 10 <= screen.bottom():
-            candidates.append((region_rect.x(), region_rect.y() + region_rect.height() + 10))
-
-        # 左侧：x = region.x - indicator_w - 10
-        if region_rect.x() - indicator_w - 10 >= 5:
-            candidates.append((region_rect.x() - indicator_w - 10, region_rect.y()))
-
-        # 右侧：x = region.x + region.width + 10
-        if region_rect.x() + region_rect.width() + indicator_w + 10 <= screen.right():
-            candidates.append((region_rect.x() + region_rect.width() + 10, region_rect.y()))
-
-        # 选择第一个有效位置，如果没有则放在屏幕左上角
-        if candidates:
-            x, y = candidates[0]
-        else:
-            # 录制区域几乎覆盖整个屏幕，无法完全避开，放在屏幕最角落
-            x, y = 5, 5
-
-        # 确保在屏幕范围内
-        x = max(5, min(x, screen.right() - indicator_w - 5))
-        y = max(5, min(y, screen.bottom() - indicator_h - 5))
-
-        self.move(x, y)
+        x = screen.right() - 310
+        y = 5
+        self.move(max(5, x), max(5, y))
 
     def update_time(self, elapsed_ms):
         self.elapsed_ms = elapsed_ms
